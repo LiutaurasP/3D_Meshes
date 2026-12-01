@@ -37,7 +37,7 @@ def compare_large(paths, args, log=print):
     """Huge scans: align and detect on the overview, then full detail where asked for."""
     from change_detection import default_viewpoint, detect_changes
     from large_scans import fine_align, merge_sweep, overview_threshold, refine_areas, sweep, to_cloud
-    from viewer.pipeline import icp_steps, load_large_inspections
+    from viewer.pipeline import align_scans, load_large_inspections
     from viewer.settings import DataSettings
     from volumes import measure_areas
 
@@ -56,8 +56,9 @@ def compare_large(paths, args, log=print):
     for note in inspections.notes:
         log(f"  note: {note}")
     a, b = inspections.clouds["Scan A"], inspections.clouds["Scan B"]
-    steps = icp_steps(b, a, max_distance=args.match_distance, max_iterations=defaults.max_iterations,
-                      max_points=defaults.max_icp_points, method=args.method)
+    steps, _ = align_scans(b, a, max_distance=args.match_distance, max_iterations=defaults.max_iterations,
+                           max_points=defaults.max_icp_points, method=args.method)
+    warn_if_not_aligned(steps, log)
     steps += fine_align(b, a, steps[-1].transformation)[1:]
     matrix = steps[-1].transformation
     aligned = to_cloud(np.asarray(b.points)).transform(matrix)
@@ -89,10 +90,17 @@ def compare_large(paths, args, log=print):
                                    result=result, added=added, removed=removed, older=0, newer=1)
 
 
+def warn_if_not_aligned(steps, log):
+    from viewer.pipeline import NO_MATCH
+
+    if steps[-1].fitness < NO_MATCH:
+        log("  WARNING: the scans could not be aligned (next to no matching points), the results mean nothing")
+
+
 def compare(series, older, newer, args, log=print):
     """Align and detect one pair of a Series. Returns a SimpleNamespace with everything."""
     from change_detection import detect_changes
-    from viewer.pipeline import icp_steps
+    from viewer.pipeline import align_scans
     from viewer.settings import DataSettings
     from volumes import measure_areas
 
@@ -100,8 +108,9 @@ def compare(series, older, newer, args, log=print):
     inspections = series.pair(older, newer)
     a, b = inspections.clouds["Scan A"], inspections.clouds["Scan B"]
     start = time.time()
-    steps = icp_steps(b, a, max_distance=args.match_distance, max_iterations=defaults.max_iterations,
-                      max_points=defaults.max_icp_points, method=args.method)
+    steps, _ = align_scans(b, a, max_distance=args.match_distance, max_iterations=defaults.max_iterations,
+                           max_points=defaults.max_icp_points, method=args.method)
+    warn_if_not_aligned(steps, log)
     matrix = steps[-1].transformation
     import open3d as o3d
 

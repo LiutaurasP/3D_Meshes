@@ -29,7 +29,7 @@ from viewer.animation import AlignmentAnimation, AlignWorker, ChangeWorker, Data
 from viewer.large_view import LargeScanMixin
 from viewer.branding import APP_NAME, LOGO_PATH, PROJECT_EXTENSION, PROJECT_FILTER, VERSION
 from viewer.menus import build_menus
-from viewer.pipeline import Inspections, build_inspections, load_inspections
+from viewer.pipeline import NO_MATCH, Inspections, build_inspections, load_inspections
 from viewer.scene import SceneView
 from viewer.settings import DataSettings, Settings, ViewSettings
 from viewer.series_view import SeriesMixin
@@ -39,6 +39,8 @@ from viewer.undo import History
 
 TEXT_INPUTS = (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)
 RECENT_LIMIT = 8
+WEAK_MATCH = 0.3  # alignment fitness below this is pointed out
+SUSPICIOUS_SHARE = 0.4  # this much marked as changed usually means the scans are not lined up
 
 
 def is_text_input(widget):
@@ -1230,6 +1232,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             self.notify("Detect changes first", "Then Align again leaves out what changed", "info")
         self._worker = AlignWorker(source, target, self.settings.data, fine=self.large_pair() is not None)
         self._worker.progress.connect(self.sidebar.show_icp_progress)
+        self._worker.searching.connect(self.sidebar.show_align_searching)
         self._worker.done.connect(self._on_aligned)
         self._worker.start()
 
@@ -1239,6 +1242,9 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             self.sidebar.set_aligning(False)
             if self._detect_after_align:
                 QTimer.singleShot(0, self.align)
+            return
+        if steps[-1].fitness < NO_MATCH:
+            self._alignment_failed()
             return
         self.align_steps = steps
         rounds = len(steps) - 1
@@ -1258,6 +1264,13 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         if rounds >= self.settings.data.max_iterations:
             self._align_note = (self._align_note + "\n" if self._align_note else "") + \
                 "Stopped at the round limit, it may not be finished"
+        extra = []
+        self._refit_after_align = getattr(self.sender(), "searched", False)
+        if self._refit_after_align:
+            extra.append("The scans started far apart: check that they now sit on each other")
+        if steps[-1].fitness < WEAK_MATCH:
+            extra.append(f"Weak match: only {steps[-1].fitness:.0%} of the points found a partner")
+        self._align_note = "\n".join(([self._align_note] if self._align_note else []) + extra)
 
         if not self.settings.data.animate_alignment or rounds == 0:
             self._show_step(steps[-1].transformation, rounds)
@@ -1269,6 +1282,18 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self._animation.frame.connect(self._show_step)
         self._animation.finished.connect(self._alignment_finished)
         self._animation.start()
+
+    def _alignment_failed(self):
+        """Next to nothing found a partner: say so instead of calling the scans aligned."""
+        self._detect_after_align = False
+        self.align_steps = None
+        self.scene.set_transform(self.source_name, np.eye(4))
+        self.sidebar.show_align_failed()
+        self._update_status()
+        self._series_analysis_changed()
+        self.statusBar().showMessage("Alignment failed", 5000)
+        self.notify("Could not align the scans", "Check that both show the same place and use the same units",
+                    "error", seconds=8)
 
     def _stable_parts(self):
         """Both scans without their changed points (and a margin around them), for aligning on what did
@@ -1302,6 +1327,10 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
 
     def _alignment_finished(self):
         self.sidebar.set_aligning(False)
+        if getattr(self, "_refit_after_align", False):  # the view still spans the old gap between the scans
+            self._refit_after_align = False
+            points = np.asarray(self.clouds[self.target_name].points)
+            self.scene.focus_on(*np.percentile(points, [0.5, 99.5], axis=0))
         self._update_status()
         self._series_analysis_changed()
         if self._detect_after_align:
@@ -1382,8 +1411,12 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self.statusBar().showMessage(f"Change detection took {seconds:.1f} s", 4000)
         self._show_change_result(result)
         count = len(result.areas)
-        self.notify(f"{count} changed area{'s' if count != 1 else ''} found" if count else "No changes found",
-                    f"threshold {result.threshold * 100:.1f} cm · {seconds:.1f} s", "success" if count else "info")
+        if result.share_changed > SUSPICIOUS_SHARE:
+            self.notify(f"{result.share_changed:.0%} of the points differ: check the alignment",
+                        "Scans that are not lined up show changes almost everywhere", "warning", seconds=8)
+        else:
+            self.notify(f"{count} changed area{'s' if count != 1 else ''} found" if count else "No changes found",
+                        f"threshold {result.threshold * 100:.1f} cm · {seconds:.1f} s", "success" if count else "info")
         before, after = self._detect_before, self.pose_state()
         if not self.in_large_detail():
             self.history.push("Detect Changes", lambda: self.apply_pose(after), lambda: self.apply_pose(before))

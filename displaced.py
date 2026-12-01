@@ -28,6 +28,7 @@ import open3d as o3d
 MAX_MOVE = 8.0  # metres: farther apart, a removed and an added area are not the same object
 MIN_MOVE = 0.10  # metres: less is not reported as a move
 SAMPLE = 4000  # points per object used for fitting
+MAX_FITS = 200  # pairs tried at most: scans that are not lined up give thousands, which takes hours
 
 
 @dataclass
@@ -224,6 +225,9 @@ def find_moves(result, points_a, points_b, viewpoint=None, axis=None, max_distan
             if vr and vd and not 0.4 < vr / vd < 2.5:
                 continue
             candidates.append((gap, r, d))
+    if len(candidates) > MAX_FITS:  # keep the pairs of the biggest areas
+        candidates.sort(key=lambda c: -min(areas[c[1]].n_points, areas[c[2]].n_points))
+        candidates = candidates[:MAX_FITS]
     candidates.sort()
 
     # Every candidate is fitted; then each area is used once, so that the fits are best overall

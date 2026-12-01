@@ -2,7 +2,7 @@ import numpy as np
 from PySide6.QtCore import QElapsedTimer, QObject, QThread, QTimer, Signal
 from scipy.spatial.transform import Rotation, Slerp
 
-from viewer.pipeline import build_inspections, icp_steps, load_inspections
+from viewer.pipeline import NO_MATCH, align_scans, build_inspections, load_inspections
 
 
 def interpolate(start, end, t):
@@ -18,6 +18,7 @@ class AlignWorker(QThread):
     """Runs ICP off the GUI thread so the window stays responsive on big scans."""
 
     progress = Signal(int, int)  # round, max rounds
+    searching = Signal()  # too far apart for ICP: looking for a starting position
     done = Signal(list)
 
     def __init__(self, source, target, data_settings, fine=False):
@@ -25,18 +26,20 @@ class AlignWorker(QThread):
         self.source = source
         self.target = target
         self.data = data_settings
+        self.searched = False  # a starting position was searched for and used
         self.fine = fine  # huge scans: a last close step on the (low noise) overview, see large_scans.fine_align
 
     def run(self):
-        steps = icp_steps(
+        steps, self.searched = align_scans(
             self.source, self.target,
+            on_searching=self.searching.emit,
             max_distance=self.data.max_correspondence_distance,
             max_iterations=self.data.max_iterations,
             max_points=self.data.max_icp_points,
             on_step=self.progress.emit,
             method=self.data.icp_method,
         )
-        if self.fine:
+        if self.fine and steps[-1].fitness >= NO_MATCH:
             from large_scans import fine_align
 
             steps += fine_align(self.source, self.target, steps[-1].transformation)[1:]

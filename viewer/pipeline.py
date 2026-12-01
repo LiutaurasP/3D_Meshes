@@ -288,7 +288,7 @@ POINT_TO_PLANE = "point-to-plane"
 
 
 def icp_steps(source, target, max_distance=0.5, max_iterations=30, tolerance=1e-6,
-              max_points=None, on_step=None, method=POINT_TO_POINT):
+              max_points=None, on_step=None, method=POINT_TO_POINT, init=None):
     """Point-to-point ICP that keeps the result of every iteration.
 
     Same method as register_point_clouds in registration.py, but it runs
@@ -316,7 +316,7 @@ def icp_steps(source, target, max_distance=0.5, max_iterations=30, tolerance=1e-
         estimation = registration.TransformationEstimationPointToPoint()
     one_iteration = registration.ICPConvergenceCriteria(max_iteration=1)
 
-    current = np.eye(4)
+    current = np.eye(4) if init is None else np.array(init, dtype=float)
     start = registration.evaluate_registration(source, target, max_distance, current)
     steps = [AlignStep(current.copy(), start.fitness, start.inlier_rmse)]
 
@@ -342,3 +342,94 @@ def icp_steps(source, target, max_distance=0.5, max_iterations=30, tolerance=1e-
             break
 
     return steps
+
+
+NO_MATCH = 0.05  # fitness below this: next to nothing found a partner, the scans are not aligned
+# ... how good ICP's own result has to be so that no other starting position is searched
+GOOD_MATCH = 0.995  # fitness on the coarse copies
+CLOSE_FIT = 0.4  # and their RMSE, as a share of the coarse cube size
+BETTER_BY = 0.03  # another starting position is only used if it is clearly better
+MAX_TILT = 25.0  # degrees: surveys are level, a start that tips the scan over is a wrong match
+
+
+def _coarse_copy(cloud, cell):
+    small = cloud.voxel_down_sample(cell)
+    small.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=3 * cell, max_nn=30))
+    return small
+
+
+def coarse_start(source, target, matrix, on_status=None):
+    """A better starting position for ICP when the scans are too far apart for it, or None.
+
+    ICP only pairs points that are within the match distance, so it cannot bring together
+    scans that start farther apart. Here small copies of both scans are tried from other
+    starting positions (the two middles on top of each other, and matching local shapes),
+    each followed by ICP with a shrinking match distance. matrix is where ICP got to on its
+    own: a new position is only returned if it fits clearly better than that.
+    """
+    registration = o3d.pipelines.registration
+    extent = np.linalg.norm(np.ptp(np.asarray(target.points), axis=0))
+    cell = float(np.clip(extent / 150, 0.05, 2.0))
+    small_source, small_target = _coarse_copy(source, cell), _coarse_copy(target, cell)
+    if min(len(small_source.points), len(small_target.points)) < 50:
+        return None
+
+    def quality(candidate):
+        found = registration.evaluate_registration(small_source, small_target, cell, candidate)
+        return found.fitness - 0.3 * found.inlier_rmse / cell, found
+
+    own_score, own = quality(matrix)
+    if own.fitness >= GOOD_MATCH and own.inlier_rmse < CLOSE_FIT * cell:
+        return None
+    if on_status:
+        on_status()
+
+    middles = np.eye(4)
+    middles[:3, 3] = (np.asarray(small_target.points).mean(axis=0)
+                      - np.asarray(small_source.points).mean(axis=0))
+    starts = [np.array(matrix), middles]
+
+    def shapes(cloud):
+        search = o3d.geometry.KDTreeSearchParamHybrid(radius=5 * cell, max_nn=100)
+        return registration.compute_fpfh_feature(cloud, search)
+
+    source_shapes, target_shapes = shapes(small_source), shapes(small_target)
+    for seed in range(3):
+        o3d.utility.random.seed(seed)
+        found = registration.registration_ransac_based_on_feature_matching(
+            small_source, small_target, source_shapes, target_shapes, True, 1.5 * cell,
+            registration.TransformationEstimationPointToPoint(False), 3,
+            [registration.CorrespondenceCheckerBasedOnEdgeLength(0.9),
+             registration.CorrespondenceCheckerBasedOnDistance(1.5 * cell)],
+            registration.RANSACConvergenceCriteria(100_000, 0.999))
+        starts.append(np.array(found.transformation))
+
+    best, best_score = None, own_score + BETTER_BY
+    for start in starts:
+        current = start
+        for reach, estimation in ((10, registration.TransformationEstimationPointToPoint()),
+                                  (4, registration.TransformationEstimationPointToPlane()),
+                                  (2, registration.TransformationEstimationPointToPlane()),
+                                  (1, registration.TransformationEstimationPointToPlane())):
+            current = np.array(registration.registration_icp(
+                small_source, small_target, reach * cell, current, estimation,
+                registration.ICPConvergenceCriteria(max_iteration=60)).transformation)
+        if np.degrees(np.arccos(np.clip(current[2, 2], -1, 1))) > MAX_TILT:
+            continue
+        score = quality(current)[0]
+        if score > best_score:
+            best, best_score = current, score
+    return best
+
+
+def align_scans(source, target, max_distance=0.5, on_searching=None, **options):
+    """icp_steps, plus a search for a starting position when the scans are too far apart.
+
+    Returns (steps, searched): searched is True when such a start was found and used. The
+    first step is then still the position the scans were in, so animations start there.
+    """
+    steps = icp_steps(source, target, max_distance=max_distance, **options)
+    start = coarse_start(source, target, steps[-1].transformation, on_searching)
+    if start is None:
+        return steps, False
+    return [steps[0]] + icp_steps(source, target, max_distance=max_distance, init=start, **options), True

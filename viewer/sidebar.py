@@ -560,6 +560,17 @@ class Sidebar(QWidget):
         self.align_progress.setValue(iteration)
         self.align_info.setText(f"Running ICP… round {iteration}")
 
+    def show_align_searching(self):
+        self.align_progress.setVisible(True)
+        self.align_progress.setRange(0, 0)
+        self.align_info.setText("Far apart: looking for a starting position…")
+
+    def show_align_failed(self):
+        self.set_aligning(False)
+        self.align_progress.setVisible(False)
+        self.align_info.setText("<b>Could not align.</b> Next to no points of one scan are near the other. "
+                                "Check that both show the same place and use the same units.")
+
     def show_align_step(self, step, last_step, result, note=""):
         self.align_progress.setVisible(step < last_step)
         self.align_progress.setRange(0, last_step)
