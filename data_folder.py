@@ -79,6 +79,13 @@ def risks(path):
     text = path.as_posix().lower()
     if any(name in text for name in CLOUD_FOLDERS):
         found.append("It looks like a cloud folder: the data would be uploaded")
-    if text.startswith(("/users/shared", "/volumes/")) or "/users/public" in text:
+    if shared_with_others(path):
         found.append("Other user accounts may be able to read it")
     return found
+
+
+def shared_with_others(path):
+    """The folders every account can use, and drives plugged in on a Mac."""
+    # Without the drive letter: on Windows a full path starts with "C:" or similar
+    text = path.as_posix()[len(path.drive):].lower()
+    return text.startswith(("/users/shared", "/users/public", "/volumes/"))

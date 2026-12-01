@@ -1,5 +1,7 @@
 """The data folder: everything made from confidential scans stays inside it."""
 
+from pathlib import PurePosixPath, PureWindowsPath
+
 import numpy as np
 import pytest
 
@@ -52,6 +54,18 @@ def test_bad_places_are_pointed_out(tmp_path):
     assert data_folder.risks(tmp_path / "OneDrive" / "data")
     assert data_folder.risks("/Users/Shared/data")
     assert data_folder.risks(tmp_path / "Subdron data") == []
+
+
+@pytest.mark.parametrize("path, shared", [
+    (PureWindowsPath("C:/Users/Public/data"), True),
+    (PureWindowsPath("D:/Users/Shared/data"), True),
+    (PureWindowsPath("C:/Users/subdron/Documents/Subdron data"), False),
+    (PurePosixPath("/Users/Shared/data"), True),
+    (PurePosixPath("/Volumes/stick/data"), True),
+    (PurePosixPath("/Users/subdron/Documents/Subdron data"), False),
+])
+def test_shared_places_with_and_without_a_drive_letter(path, shared):
+    assert data_folder.shared_with_others(path) is shared
 
 
 def made_up_scans(folder):
