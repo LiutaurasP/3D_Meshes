@@ -1,3 +1,6 @@
+Working with Subdron's data? Read docs/WORKING_WITH_DATA.md first. The data never goes into this
+repository, into an online service or to a coding agent.
+
 to launch iOS/Linux: 
 1) "bash setup.sh" in the terminal to download dependencies
 2) run main.py
