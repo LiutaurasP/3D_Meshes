@@ -12,12 +12,16 @@ import traceback
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+import data_folder
+
 logger = logging.getLogger("sonar_studio")
 
 
 def log_folder():
     from PySide6.QtCore import QStandardPaths
 
+    if data_folder.workspace("logs") is not None:  # errors can quote file names
+        return data_folder.workspace("logs")
     return Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)) / "Logs"
 
 

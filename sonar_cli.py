@@ -20,6 +20,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import data_folder
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
@@ -222,7 +224,8 @@ def main(argv=None):
                             ("series", "compare several scans of the same place, oldest first")):
         command = sub.add_parser(name, help=help_text)
         command.add_argument("files", nargs="+", help="scan files (series: files or one folder)")
-        command.add_argument("--out", default="results", help="folder for the results (default: results)")
+        command.add_argument("--out", default=None,
+                             help="folder for the results (default: results; in the data folder for scans from it)")
         command.add_argument("--unit", default="m", choices=["m", "cm", "mm", "ft", "US ft"])
         command.add_argument("--depth", default="auto", choices=["auto", "down", "up"],
                              help="z values are depths going down, heights going up, or find out")
@@ -259,7 +262,11 @@ def main(argv=None):
         parser.error("compare needs exactly two files")
     if len(files) < 2:
         parser.error("at least two scan files are needed")
-    folder = Path(args.out)
+    confidential = any(data_folder.inside(f) for f in files)
+    folder = Path(args.out or (data_folder.workspace("exports") if confidential else "results"))
+    if not data_folder.may_save(folder, files):
+        print(f"Not writing to {folder}: scans from the data folder are only saved inside it", file=sys.stderr)
+        return 2
     folder.mkdir(parents=True, exist_ok=True)
 
     if args.command == "compare" and (args.overview or args.thin):

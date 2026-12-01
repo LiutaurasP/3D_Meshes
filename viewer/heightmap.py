@@ -163,9 +163,14 @@ class HeightMapWindow(QDialog):
 
         from PySide6.QtWidgets import QFileDialog
 
+        import data_folder
+
         filename = "unrolled wall.png" if self.wall else "height difference.png"
-        path, _ = QFileDialog.getSaveFileName(self, "Save Map", str(Path.home() / filename),
-                                              "PNG image (*.png)")
+        start = data_folder.workspace("exports") or Path.home()
+        path, _ = QFileDialog.getSaveFileName(self, "Save Map", str(start / filename), "PNG image (*.png)")
+        window = self.parent()
+        if path and hasattr(window, "_may_save") and not window._may_save(path):
+            return
         if path and self.last:
             figure = Figure(figsize=(10, 6.5), dpi=200)
             draw_map(figure, *self.last, dark=False, wall=self.wall)

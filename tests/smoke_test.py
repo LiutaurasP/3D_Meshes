@@ -47,6 +47,9 @@ args = parser.parse_args()
 import tempfile  # noqa: E402
 
 os.environ["SUBDRON_CACHE"] = tempfile.mkdtemp(prefix="subdron-smoke-cache-")
+# ... and a real data folder that was set on this computer is never used or changed
+os.environ.pop("SUBDRON_DATA", None)
+os.environ["SUBDRON_DATA_CONFIG"] = os.path.join(tempfile.mkdtemp(prefix="subdron-smoke-config-"), "data_folder")
 
 from tests.no_dialogs import block_dialogs  # noqa: E402
 

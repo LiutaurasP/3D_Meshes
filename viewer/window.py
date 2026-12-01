@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import data_folder
 from datasets import short_count
 from scan_formats import ALL_TYPES, ImportOptions
 from scan_formats import FILE_FILTER as SCAN_FILES
@@ -54,7 +55,8 @@ def is_text_input(widget):
 
 def recovery_path():
     """Where autosaved work is kept until the project is saved or closed normally."""
-    folder = Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)) / "Recovery"
+    folder = data_folder.workspace("autosave") or \
+        Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)) / "Recovery"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"autosave{PROJECT_EXTENSION}"
 
@@ -196,6 +198,9 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self.cursor_label = QLabel()
         self.cursor_label.setStyleSheet(f"color: {style.TEXT_DIM}; padding-right: 8px;")
         self.statusBar().addPermanentWidget(self.cursor_label)
+        self.data_badge = QLabel()
+        self.data_badge.setVisible(False)
+        self.statusBar().addPermanentWidget(self.data_badge)
         self.toast = Toast(self)
 
         # Coordinates and depth under the mouse (looked up at most ~15 times a second)
@@ -1002,7 +1007,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
 
     def load_files(self):
         """Ask for two scan files and load them. Returns False if the user cancelled."""
-        path_a, _ = QFileDialog.getOpenFileName(self, "Scan A (the earlier, reference scan)", "", SCAN_FILES)
+        path_a, _ = QFileDialog.getOpenFileName(self, "Scan A (the earlier, reference scan)",
+                                                str(data_folder.folder() or ""), SCAN_FILES)
         if not path_a:
             return False
         path_b, _ = QFileDialog.getOpenFileName(self, "Scan B (the later scan)", str(Path(path_a).parent), SCAN_FILES)
@@ -1628,6 +1634,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             self.sidebar.clear_changes_result("No changes detected yet (cleared because B moved)")
 
     def _update_status(self):
+        self.update_data_badge()
         counts = "   ".join(f"{name[-1]}: {len(cloud.points):,} points" for name, cloud in self.clouds.items())
         pose = "aligned" if self.align_steps else "original pose"
         self.status.setText(
@@ -1693,6 +1700,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         }
 
     def write_project(self, path):
+        if not self._may_save(path):
+            return False
         self.large_back_to_overview()  # the project keeps the overview (full detail stays in the files)
         scans = None
         if self.loaded_files and self.series is None:  # a series is stored as a whole instead
@@ -1706,27 +1715,26 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self.statusBar().showMessage(f"Saved {Path(path).name}", 4000)
         self.notify("Project saved", Path(path).name, "success")
         self.discard_recovery()
+        self.update_data_badge()
 
     def save_project(self):
         if not self.project_path:
             return self.save_project_as()
-        self.write_project(self.project_path)
-        return True
+        return self.write_project(self.project_path) is not False
 
     def save_project_as(self):
-        start = self.project_path or str(Path.home() / f"Untitled{PROJECT_EXTENSION}")
+        start = self.project_path or str(self._save_start("projects") / f"Untitled{PROJECT_EXTENSION}")
         path, _ = QFileDialog.getSaveFileName(self, "Save Project", start, PROJECT_FILTER)
-        if not path:
+        if not path or not self._may_save(path):
             return False
         if not path.endswith(PROJECT_EXTENSION):
             path += PROJECT_EXTENSION
-        self.write_project(path)
-        return True
+        return self.write_project(path) is not False
 
     def open_project_dialog(self):
         if not self.maybe_save():
             return
-        start = str(Path(self.project_path).parent) if self.project_path else str(Path.home())
+        start = str(Path(self.project_path).parent) if self.project_path else str(self._save_start("projects"))
         path, _ = QFileDialog.getOpenFileName(self, "Open Project", start, PROJECT_FILTER)
         if path:
             self.open_project(path, ask=False)
@@ -1933,9 +1941,10 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
     # Export and dialogs
 
     def export_screenshot(self):
-        start = str(Path.home() / f"{Path(self.project_path).stem if self.project_path else 'Subdron view'}.png")
+        stem = Path(self.project_path).stem if self.project_path else "Subdron view"
+        start = str(self._save_start("exports") / f"{stem}.png")
         path, _ = QFileDialog.getSaveFileName(self, "Export Screenshot", start, "PNG image (*.png)")
-        if path:
+        if path and self._may_save(path):
             self.scene.capture(path)
             self.statusBar().showMessage(f"Saved {Path(path).name}", 4000)
             self.notify("Screenshot saved", Path(path).name, "success")
@@ -1949,16 +1958,82 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         height, width, _ = pixels.shape
         image = QImage(pixels.data, width, height, 3 * width, QImage.Format_RGB888).copy()
         QApplication.clipboard().setImage(image)
-        self.notify("View copied", "Paste it anywhere as a picture", "success")
+        if self.confidential_open():
+            self.notify("View copied: it shows confidential data", "Paste it only where the data may go", "warning",
+                        seconds=8)
+        else:
+            self.notify("View copied", "Paste it anywhere as a picture", "success")
         return image
 
     def _export_path(self, title, suffix, file_filter):
         stem = Path(self.project_path).stem if self.project_path else "Subdron"
-        start = str(Path.home() / f"{stem} {title.lower()}{suffix}")
+        start = str(self._save_start("exports") / f"{stem} {title.lower()}{suffix}")
         path, _ = QFileDialog.getSaveFileName(self, f"Export {title}", start, file_filter)
         if path and not path.lower().endswith(suffix):
             path += suffix
-        return path
+        return path if not path or self._may_save(path) else ""
+
+    # The data folder (confidential scans, see data_folder.py)
+
+    def data_sources(self):
+        """The files the shown scans came from."""
+        series = list(self.series.paths) if self.series is not None else []
+        return [*(self.loaded_files or ()), *series, *([self.project_path] if self.project_path else [])]
+
+    def confidential_open(self):
+        return any(data_folder.inside(source) for source in self.data_sources())
+
+    @staticmethod
+    def _save_start(kind):
+        return data_folder.workspace(kind) or Path.home()
+
+    def _may_save(self, path):
+        if data_folder.may_save(path, self.data_sources()):
+            return True
+        self.notify("Not saved: that is outside the data folder",
+                    "Scans from the data folder are open, so files are only saved inside it", "error", seconds=8)
+        return False
+
+    def update_data_badge(self):
+        configured = data_folder.configured()
+        if configured is None:
+            text, color = "", style.TEXT_DIM
+        elif data_folder.folder() is None:
+            text, color = "Data folder not found", style.WARNING
+        elif self.confidential_open():
+            text, color = "● Confidential data open", style.WARNING
+        else:
+            text, color = "Data folder set", style.TEXT_DIM
+        self.data_badge.setText(text)
+        self.data_badge.setStyleSheet(f"color: {color}; padding: 0 8px;")
+        self.data_badge.setToolTip(str(configured or ""))
+        self.data_badge.setVisible(bool(text))
+
+    def choose_data_folder(self):
+        """File > Set Data Folder. Returns True when one was set."""
+        path = QFileDialog.getExistingDirectory(self, "The folder that holds the confidential scans",
+                                                str(data_folder.folder() or Path.home()))
+        if not path:
+            return False
+        self.use_data_folder(path)
+        return True
+
+    def use_data_folder(self, path):
+        data_folder.set_folder(path)
+        self.update_data_badge()
+        if path is None:
+            self.notify("No data folder any more", "Files already in it stay there", "info")
+            return
+        found = data_folder.risks(path)
+        if found:
+            self.notify("This folder is not a safe place", ". ".join(found), "warning", seconds=12)
+        else:
+            self.notify("Data folder set", "The app's copies of scans are now kept inside it", "success", seconds=6)
+
+    def open_from_data_folder(self):
+        if data_folder.folder() is None and not self.choose_data_folder():
+            return False
+        return self.load_files()
 
     def edit_report_details(self, export=False):
         """Client, site, inspector, remarks for the report. Returns False when cancelled."""
