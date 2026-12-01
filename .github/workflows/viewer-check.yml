@@ -36,6 +36,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: No scans or files made from them in the repository
+        run: python tools/data_guard.py --all
+
       # The CI machines have no GPU, this provides a virtual display and
       # software OpenGL for VTK, plus the system libraries Qt needs on Linux
       - uses: ./.github/actions/headless-display
