@@ -377,7 +377,8 @@ class LargeScanMixin:
             self.notify("Detect changes first", "The search adds to the changes found on the overview", "info")
             return
         self._large_job_result = self.change_result
-        self._large_worker = LargeWorker("sweep", pair, matrix=np.array(self.scene.matrices[self.source_name]),
+        self._large_worker = LargeWorker("sweep", pair, skip_uncovered=self.settings.data.skip_uncovered,
+                                         matrix=np.array(self.scene.matrices[self.source_name]),
                                          threshold=self._large_threshold)
         self._large_worker.progress.connect(lambda f, text: self.sidebar.set_large_busy(True, text, f, True))
         self._large_worker.done.connect(self._large_swept)

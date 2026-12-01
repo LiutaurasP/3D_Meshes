@@ -70,7 +70,7 @@ def compare_pairs(clouds, pairs, settings, on_progress=None, known=None, should_
     alignment (and changes, if found) are reused. on_progress(done, total, text) reports progress.
     """
     from change_detection import detect_changes
-    from viewer.pipeline import icp_steps
+    from viewer.pipeline import align_scans
     from volumes import measure_areas
 
     known = known or {}
@@ -86,9 +86,9 @@ def compare_pairs(clouds, pairs, settings, on_progress=None, known=None, should_
         else:
             if on_progress is not None:
                 on_progress(done_count, total, f"Aligning scan {newer + 1} with {what}")
-            steps = icp_steps(clouds[newer], clouds[older], max_distance=settings.max_correspondence_distance,
-                              max_iterations=settings.max_iterations, max_points=settings.max_icp_points,
-                              method=settings.icp_method)
+            steps, _ = align_scans(clouds[newer], clouds[older], max_distance=settings.max_correspondence_distance,
+                                   max_iterations=settings.max_iterations, max_points=settings.max_icp_points,
+                                   method=settings.icp_method)
             matrix = np.asarray(steps[-1].transformation)
         changes = done.get("changes") if done.get("steps") else None
         if changes is None:
@@ -98,7 +98,8 @@ def compare_pairs(clouds, pairs, settings, on_progress=None, known=None, should_
             moved.transform(matrix)
             threshold = None if settings.auto_threshold else settings.change_threshold
             changes = detect_changes(clouds[older], moved, threshold=threshold,
-                                     min_area_points=settings.min_area_points)
+                                     min_area_points=settings.min_area_points,
+                                     skip_uncovered=settings.skip_uncovered)
             measure_areas(changes, clouds[older].points, moved.points)
         results[(older, newer)] = Comparison(newer, matrix, steps, changes)
     if on_progress is not None:

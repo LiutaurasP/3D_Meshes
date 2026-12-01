@@ -20,6 +20,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import data_folder
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
@@ -37,7 +39,7 @@ def compare_large(paths, args, log=print):
     """Huge scans: align and detect on the overview, then full detail where asked for."""
     from change_detection import default_viewpoint, detect_changes
     from large_scans import fine_align, merge_sweep, overview_threshold, refine_areas, sweep, to_cloud
-    from viewer.pipeline import icp_steps, load_large_inspections
+    from viewer.pipeline import align_scans, load_large_inspections
     from viewer.settings import DataSettings
     from volumes import measure_areas
 
@@ -56,8 +58,9 @@ def compare_large(paths, args, log=print):
     for note in inspections.notes:
         log(f"  note: {note}")
     a, b = inspections.clouds["Scan A"], inspections.clouds["Scan B"]
-    steps = icp_steps(b, a, max_distance=args.match_distance, max_iterations=defaults.max_iterations,
-                      max_points=defaults.max_icp_points, method=args.method)
+    steps, _ = align_scans(b, a, max_distance=args.match_distance, max_iterations=defaults.max_iterations,
+                           max_points=defaults.max_icp_points, method=args.method)
+    warn_if_not_aligned(steps, log)
     steps += fine_align(b, a, steps[-1].transformation)[1:]
     matrix = steps[-1].transformation
     aligned = to_cloud(np.asarray(b.points)).transform(matrix)
@@ -89,10 +92,17 @@ def compare_large(paths, args, log=print):
                                    result=result, added=added, removed=removed, older=0, newer=1)
 
 
+def warn_if_not_aligned(steps, log):
+    from viewer.pipeline import NO_MATCH
+
+    if steps[-1].fitness < NO_MATCH:
+        log("  WARNING: the scans could not be aligned (next to no matching points), the results mean nothing")
+
+
 def compare(series, older, newer, args, log=print):
     """Align and detect one pair of a Series. Returns a SimpleNamespace with everything."""
     from change_detection import detect_changes
-    from viewer.pipeline import icp_steps
+    from viewer.pipeline import align_scans
     from viewer.settings import DataSettings
     from volumes import measure_areas
 
@@ -100,8 +110,9 @@ def compare(series, older, newer, args, log=print):
     inspections = series.pair(older, newer)
     a, b = inspections.clouds["Scan A"], inspections.clouds["Scan B"]
     start = time.time()
-    steps = icp_steps(b, a, max_distance=args.match_distance, max_iterations=defaults.max_iterations,
-                      max_points=defaults.max_icp_points, method=args.method)
+    steps, _ = align_scans(b, a, max_distance=args.match_distance, max_iterations=defaults.max_iterations,
+                           max_points=defaults.max_icp_points, method=args.method)
+    warn_if_not_aligned(steps, log)
     matrix = steps[-1].transformation
     import open3d as o3d
 
@@ -115,9 +126,10 @@ def compare(series, older, newer, args, log=print):
     seconds = time.time() - start
     added = sum(x.volume_added or 0 for x in result.areas)
     removed = sum(x.volume_removed or 0 for x in result.areas)
+    lod_text = f"{result.lod * 100:.1f} cm" if result.lod is not None else "unavailable"
     log(f"  {inspections.title}: aligned in {len(steps) - 1} rounds (RMSE {steps[-1].inlier_rmse * 100:.1f} cm), "
         f"{len(result.areas)} changed areas, +{added:.2f} m³ / -{removed:.2f} m³, "
-        f"level of detection {result.lod * 100:.1f} cm ({seconds:.1f} s)")
+        f"level of detection {lod_text} ({seconds:.1f} s)")
     for move in result.moves:
         log(f"    area {move.removed + 1}: {describe(move)} ({move.confidence})")
     return SimpleNamespace(inspections=inspections, steps=steps, matrix=matrix, aligned=aligned, result=result,
@@ -212,7 +224,8 @@ def main(argv=None):
                             ("series", "compare several scans of the same place, oldest first")):
         command = sub.add_parser(name, help=help_text)
         command.add_argument("files", nargs="+", help="scan files (series: files or one folder)")
-        command.add_argument("--out", default="results", help="folder for the results (default: results)")
+        command.add_argument("--out", default=None,
+                             help="folder for the results (default: results; in the data folder for scans from it)")
         command.add_argument("--unit", default="m", choices=["m", "cm", "mm", "ft", "US ft"])
         command.add_argument("--depth", default="auto", choices=["auto", "down", "up"],
                              help="z values are depths going down, heights going up, or find out")
@@ -249,7 +262,11 @@ def main(argv=None):
         parser.error("compare needs exactly two files")
     if len(files) < 2:
         parser.error("at least two scan files are needed")
-    folder = Path(args.out)
+    confidential = any(data_folder.inside(f) for f in files)
+    folder = Path(args.out or (data_folder.workspace("exports") if confidential else "results"))
+    if not data_folder.may_save(folder, files):
+        print(f"Not writing to {folder}: scans from the data folder are only saved inside it", file=sys.stderr)
+        return 2
     folder.mkdir(parents=True, exist_ok=True)
 
     if args.command == "compare" and (args.overview or args.thin):
@@ -277,7 +294,7 @@ def main(argv=None):
             print(f"    wrote {path}")
         rows.append({"older": series.names[older], "newer": series.names[newer], "areas": len(run.result.areas),
                      "added_m3": round(run.added, 3), "removed_m3": round(run.removed, 3),
-                     "level_of_detection_m": round(run.result.lod, 4),
+                     "level_of_detection_m": round(run.result.lod, 4) if run.result.lod is not None else None,
                      "alignment_rmse_m": round(run.steps[-1].inlier_rmse, 4)})
     if args.command == "series":
         path = folder / "series_summary.csv"

@@ -32,6 +32,10 @@ import open3d as o3d
 from scipy.spatial import cKDTree
 
 
+COVERAGE_RADIUS = 0.25  # metres: how close to a line other data has to be to count (at least 4 spacings)
+COVERAGE_DEPTH = 5.0  # metres: how far in front of and behind a point the other scan is searched
+
+
 @dataclass
 class ChangeArea:
     index_a: np.ndarray  # changed points of A in this area (surface that is gone)
@@ -84,6 +88,15 @@ class ChangeResult:
     areas: list = field(default_factory=list)
     noise: float = None  # noise of the unchanged surface (metres, 1 sigma), see volumes.py
     lod: float = None  # level of detection (95 %), see volumes.py
+    not_covered_a: np.ndarray = None  # points of A without comparable coverage in B
+    not_covered_b: np.ndarray = None  # points of B without comparable coverage in A
+    skip_uncovered: bool = True  # whether such points were left out (full detail measuring does the same)
+
+    def __post_init__(self):
+        if self.not_covered_a is None:
+            self.not_covered_a = np.zeros_like(self.changed_a, dtype=bool)
+        if self.not_covered_b is None:
+            self.not_covered_b = np.zeros_like(self.changed_b, dtype=bool)
 
     @property
     def n_changed(self):
@@ -116,7 +129,41 @@ def surface_normals(points, spacing, viewpoint):
     return np.asarray(cloud.normals)
 
 
-def signed_surface_distance(query, target, target_normals, tree, spacing):
+def nothing_along(points, directions, target, radius, depth=None):
+    """Which points have no target surface at all along any of the given lines through them.
+
+    A sensor that surveyed a place records something there. If material was removed, the
+    other scan has the surface behind it; if something was added, the other scan has the
+    surface that is now hidden. If it recorded nothing nearer or farther along the line,
+    it did not cover that place, so the two scans cannot be compared there.
+
+    directions: one array of unit vectors (a line per point) per kind of line to try.
+
+    Data at the same place on the map, at any height, also counts as covered: the survey
+    passed there. A pile that broke off has nothing behind it, but its stump is below.
+    """
+    depth = COVERAGE_DEPTH if depth is None else depth
+    # A thinned copy is enough to know whether anything is there, and much faster
+    cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(target))
+    tree = cKDTree(np.asarray(cloud.voxel_down_sample(radius / 2).points))
+    empty = np.arange(len(points))
+    steps = [0.0] + [sign * t for t in np.arange(radius, depth + radius, radius) for sign in (1, -1)]
+    for t in steps:  # near first: most points are settled after a few steps
+        for direction in directions:
+            if not len(empty):
+                break
+            found, _ = tree.query(points[empty] + t * direction[empty], distance_upper_bound=radius, workers=-1)
+            empty = empty[~np.isfinite(found)]
+    if len(empty):  # seen from above
+        found, _ = cKDTree(target[:, :2]).query(points[empty, :2], distance_upper_bound=radius, workers=-1)
+        empty = empty[~np.isfinite(found)]
+    result = np.zeros(len(points), dtype=bool)
+    result[empty] = True
+    return result
+
+
+def signed_surface_distance(query, target, target_normals, tree, spacing, return_coverage=False,
+                            query_normals=None):
     """Distance from each query point to the target surface, measured along the target normals."""
     nearest, index = tree.query(query, workers=-1)  # all CPU cores
     offset = query - target[index]
@@ -125,7 +172,27 @@ def signed_surface_distance(query, target, target_normals, tree, spacing):
     # No target surface nearby: use the plain distance (sign from the normal side)
     far = nearest > 4 * spacing
     sign = np.where(along_normal >= 0, 1.0, -1.0)
-    return np.where(far, sign * nearest, along_normal)
+    distance = np.where(far, sign * nearest, along_normal)
+
+    if not return_coverage:
+        return distance
+    not_covered = np.zeros(len(query), dtype=bool)
+    candidates = np.flatnonzero(far)
+    if len(candidates):
+        reach = max(4 * spacing, COVERAGE_RADIUS)
+        normals = [target_normals[index[candidates]]]
+        if query_normals is not None:
+            normals.append(query_normals[candidates])
+        not_covered[candidates] = nothing_along(query[candidates], normals, target, reach)
+        # The rim next to such a place still has data within reach, but only beside it, not in front
+        # or behind: it belongs to the uncovered place, or every survey edge would show as a thin change
+        beside = candidates[(~not_covered[candidates])
+                            & (np.abs(along_normal[candidates]) < 0.5 * nearest[candidates])]
+        if len(beside) and not_covered.any():
+            distance_to_empty, _ = cKDTree(query[not_covered]).query(
+                query[beside], distance_upper_bound=2 * reach, workers=-1)
+            not_covered[beside[np.isfinite(distance_to_empty)]] = True
+    return distance, not_covered
 
 
 def auto_threshold(distances, factor=3.5, minimum=0.02):
@@ -138,6 +205,8 @@ def auto_threshold(distances, factor=3.5, minimum=0.02):
     The threshold is factor x the remaining noise.
     """
     values = np.asarray(distances)
+    if not len(values):
+        return float(minimum)
     if len(values) > 200_000:  # a random sample is plenty to estimate the noise
         values = np.random.default_rng(0).choice(values, 200_000, replace=False)
     sigma = 0.0
@@ -195,8 +264,12 @@ def keel_line_viewpoint(points):
     return viewpoint
 
 
-def detect_changes(cloud_a, cloud_b, threshold=None, min_area_points=15, viewpoint=None):
-    """Compare two aligned inspections. threshold in metres (None = automatic)."""
+def detect_changes(cloud_a, cloud_b, threshold=None, min_area_points=15, viewpoint=None, skip_uncovered=True):
+    """Compare two aligned inspections. threshold in metres (None = automatic).
+
+    skip_uncovered: places only one scan recorded are not counted as changes (see nothing_along).
+    Something that vanished with nothing at all behind it looks the same, so it can be switched off.
+    """
     a = np.asarray(cloud_a.points)
     b = np.asarray(cloud_b.points)
     tree_a, tree_b = cKDTree(a), cKDTree(b)
@@ -210,15 +283,21 @@ def detect_changes(cloud_a, cloud_b, threshold=None, min_area_points=15, viewpoi
     normals_b = surface_normals(b, spacing, viewpoint)
 
     # B against A's surface: + means B sticks out in front of A (added)
-    distance_b = signed_surface_distance(b, a, normals_a, tree_a, spacing)
+    distance_b, not_covered_b = signed_surface_distance(b, a, normals_a, tree_a, spacing, return_coverage=True,
+                                                        query_normals=normals_b)
     # A against B's surface: A in front of B means that material is gone, so flip the sign
-    distance_a = -signed_surface_distance(a, b, normals_b, tree_b, spacing)
+    distance_a, not_covered_a = signed_surface_distance(a, b, normals_b, tree_b, spacing, return_coverage=True,
+                                                        query_normals=normals_a)
+    distance_a = -distance_a
+
+    if not skip_uncovered:
+        not_covered_a, not_covered_b = np.zeros(len(a), dtype=bool), np.zeros(len(b), dtype=bool)
 
     if threshold is None:
-        threshold = auto_threshold(np.concatenate([distance_a, distance_b]))
+        threshold = auto_threshold(np.concatenate([distance_a[~not_covered_a], distance_b[~not_covered_b]]))
 
-    changed_a = np.abs(distance_a) > threshold
-    changed_b = np.abs(distance_b) > threshold
+    changed_a = (np.abs(distance_a) > threshold) & ~not_covered_a
+    changed_b = (np.abs(distance_b) > threshold) & ~not_covered_b
 
     areas = group_into_areas(a, b, changed_a, changed_b, distance_a, distance_b, spacing, min_area_points)
 
@@ -229,7 +308,8 @@ def detect_changes(cloud_a, cloud_b, threshold=None, min_area_points=15, viewpoi
         changed_a[area.index_a] = True
         changed_b[area.index_b] = True
 
-    return ChangeResult(distance_a, distance_b, changed_a, changed_b, threshold, spacing, areas)
+    return ChangeResult(distance_a, distance_b, changed_a, changed_b, threshold, spacing, areas,
+                        not_covered_a=not_covered_a, not_covered_b=not_covered_b, skip_uncovered=skip_uncovered)
 
 
 def group_into_areas(a, b, changed_a, changed_b, distance_a, distance_b, spacing, min_points):

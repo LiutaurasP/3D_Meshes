@@ -26,7 +26,9 @@ CHANGE_COLORMAP = "coolwarm"  # blue = material removed, white = unchanged, red 
 CHANGE_LABEL = "Change (m): - removed / + added"
 WHEN_LABEL = "First changed in"
 UNCHANGED_GREY = (0.42, 0.44, 0.48)
-HIGHLIGHTS = ("truth", "changes")
+NOT_COVERED_GREY = (0.58, 0.58, 0.58)
+NOTE_PIXELS = 11  # text height of the line that explains the grey points, a little under the status bar
+HIGHLIGHTS = ("truth", "changes", "not_covered")
 SPHERES_UP_TO = 1_500_000  # total points; above this, points are drawn as plain squares
 
 
@@ -44,6 +46,7 @@ class SceneView:
     and moving together with the cloud:
       "truth"   where the real change is (known for the example scenes)
       "changes" what change detection found
+      "not_covered" points without comparable coverage in the other scan
     """
 
     def __init__(self, parent, view_settings):
@@ -82,6 +85,7 @@ class SceneView:
         self.when_values = {}  # name -> scan in which each point first changed (-1 = never), "When changed"
         self.when_colors = []  # colour per scan for the "When changed" colours
         self.legend_actor = None
+        self.coverage_actor = None  # the line that explains the grey points
         self.context_actor = None  # huge scans in full detail: the overview around it, dimmed
         self.move_actors = []  # arrows from where a moved object was to where it is now
 
@@ -169,10 +173,16 @@ class SceneView:
                     data, scalars=DEPTH_LABEL, cmap=DEPTH_COLORMAP, clim=depth_range,
                     show_scalar_bar=index == 0, scalar_bar_args={"title": DEPTH_LABEL, **bar}, **style)
             elif mode == "Change":
-                data[CHANGE_LABEL] = self._shown(name, self.change_values[name])
+                values = np.asarray(self._shown(name, self.change_values[name]), dtype=float)
+                uncovered = self._shown(name, self.masks["not_covered"].get(name))
+                if uncovered is not None and uncovered.any():
+                    values = values.copy()
+                    values[uncovered] = np.nan
+                data[CHANGE_LABEL] = values
                 limit = self.change_limit
                 actor = self.plotter.add_points(
                     data, scalars=CHANGE_LABEL, cmap=CHANGE_COLORMAP, clim=[-limit, limit],
+                    nan_color=NOT_COVERED_GREY,
                     show_scalar_bar=index == 0, scalar_bar_args={"title": CHANGE_LABEL, **bar}, **style)
             elif mode == "When changed" and name in self.when_values:
                 data[WHEN_LABEL] = self._shown(name, self.when_values[name]) + 1
@@ -355,9 +365,13 @@ class SceneView:
                 actor.SetVisibility(shown and self._highlight_shown(kind))
 
     def _highlight_color(self, kind):
+        if kind == "not_covered":
+            return NOT_COVERED_GREY
         return self.settings.color_truth if kind == "truth" else self.settings.color_changes
 
     def _highlight_shown(self, kind):
+        if kind == "not_covered":
+            return True
         return self.settings.show_truth if kind == "truth" else self.settings.show_changes
 
     def _highlight_point_size(self):
@@ -385,24 +399,32 @@ class SceneView:
 
     # Change detection results
 
-    def set_changes(self, changed, values, limit):
-        """Show detected changes. changed / values: dicts name -> bool / signed metres per point."""
+    def set_changes(self, changed, values, limit, not_covered=None):
+        """Show detected changes and missing coverage, with arrays keyed by cloud name."""
         self.masks["changes"] = dict(changed)
+        self.masks["not_covered"] = dict(not_covered or {})
         self.change_values = dict(values)
         self.change_limit = max(float(limit), 1e-3)
         if self.settings.color_mode == "Change":
             self._rebuild()  # the clouds themselves get new colours
         else:
-            self._rebuild_highlights("changes")  # only the highlight layer is new (fast for big scans)
+            self._rebuild_highlights("changes")
+            self._rebuild_highlights("not_covered")
+            self._update_legend()
+            self.plotter.render()
 
     def clear_changes(self):
         self.masks["changes"] = {}
+        self.masks["not_covered"] = {}
         self.change_values = {}
         self.clear_areas()
         if self.settings.color_mode == "Change":
             self._rebuild()
         else:
             self._rebuild_highlights("changes")
+            self._rebuild_highlights("not_covered")
+            self._update_legend()
+            self.plotter.render()
 
     def _rebuild_highlights(self, kind):
         """Recreate one highlight layer without touching the (possibly huge) clouds."""
@@ -1080,6 +1102,7 @@ class SceneView:
         self.plotter.render()
 
     def _update_legend(self):
+        self._update_coverage_note()
         if self.legend_actor is not None:
             self.plotter.remove_legend(render=False)
             self.legend_actor = None
@@ -1089,6 +1112,22 @@ class SceneView:
         self.legend_actor = self.plotter.add_legend([[label, tuple(color[:3])] for label, color in entries],
                                                     bcolor=style.rgb(style.CARD), border=False, loc="lower right",
                                                     size=(0.22, 0.04 * len(entries) + 0.02), face="circle")
+
+    def _update_coverage_note(self):
+        """One small line in the bottom right corner that says what the grey points are."""
+        if self.coverage_actor is not None:
+            self.plotter.remove_actor(self.coverage_actor, render=False)
+            self.coverage_actor = None
+        if self.series_view is None and any(mask.any() for mask in self.masks["not_covered"].values()):
+            self.coverage_actor = self.plotter.add_text(
+                "Grey: only one scan covers it", position=(0.988, 0.018), viewport=True, font_size=9,
+                color=style.rgb(style.TEXT_DIM), name="coverage note")
+            text = self.coverage_actor.GetTextProperty()
+            text.SetJustificationToRight()
+            # The 3D view counts in points of its own: this gives the size of NOTE_PIXELS in the window,
+            # on normal and high resolution screens alike
+            window = self.plotter.ren_win
+            text.SetFontSize(max(1, round(NOTE_PIXELS * self.plotter.devicePixelRatioF() * 72 / window.GetDPI())))
 
     def capture(self, *args, **kwargs):
         """plotter.screenshot without the line in the corner (it is for the person at the screen, not for

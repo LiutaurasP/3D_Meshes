@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import data_folder
 from datasets import short_count
 from scan_formats import ALL_TYPES, ImportOptions
 from scan_formats import FILE_FILTER as SCAN_FILES
@@ -29,7 +30,7 @@ from viewer.animation import AlignmentAnimation, AlignWorker, ChangeWorker, Data
 from viewer.large_view import LargeScanMixin
 from viewer.branding import APP_NAME, LOGO_PATH, PROJECT_EXTENSION, PROJECT_FILTER, VERSION
 from viewer.menus import build_menus
-from viewer.pipeline import Inspections, build_inspections, load_inspections
+from viewer.pipeline import NO_MATCH, Inspections, build_inspections, load_inspections
 from viewer.scene import SceneView
 from viewer.settings import DataSettings, Settings, ViewSettings
 from viewer.series_view import SeriesMixin
@@ -39,6 +40,8 @@ from viewer.undo import History
 
 TEXT_INPUTS = (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)
 RECENT_LIMIT = 8
+WEAK_MATCH = 0.3  # alignment fitness below this is pointed out
+SUSPICIOUS_SHARE = 0.4  # this much marked as changed usually means the scans are not lined up
 
 
 def is_text_input(widget):
@@ -52,7 +55,8 @@ def is_text_input(widget):
 
 def recovery_path():
     """Where autosaved work is kept until the project is saved or closed normally."""
-    folder = Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)) / "Recovery"
+    folder = data_folder.workspace("autosave") or \
+        Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)) / "Recovery"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"autosave{PROJECT_EXTENSION}"
 
@@ -194,6 +198,9 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self.cursor_label = QLabel()
         self.cursor_label.setStyleSheet(f"color: {style.TEXT_DIM}; padding-right: 8px;")
         self.statusBar().addPermanentWidget(self.cursor_label)
+        self.data_badge = QLabel()
+        self.data_badge.setVisible(False)
+        self.statusBar().addPermanentWidget(self.data_badge)
         self.toast = Toast(self)
 
         # Coordinates and depth under the mouse (looked up at most ~15 times a second)
@@ -1000,7 +1007,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
 
     def load_files(self):
         """Ask for two scan files and load them. Returns False if the user cancelled."""
-        path_a, _ = QFileDialog.getOpenFileName(self, "Scan A (the earlier, reference scan)", "", SCAN_FILES)
+        path_a, _ = QFileDialog.getOpenFileName(self, "Scan A (the earlier, reference scan)",
+                                                str(data_folder.folder() or ""), SCAN_FILES)
         if not path_a:
             return False
         path_b, _ = QFileDialog.getOpenFileName(self, "Scan B (the later scan)", str(Path(path_a).parent), SCAN_FILES)
@@ -1109,6 +1117,15 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
 
     def _show_inspections(self, inspections, reset_camera=True):
         self.clear_measurements()  # lines belong to the scans they were drawn on
+        # The mark travels with the scans: a saved project only keeps file names, not where they were
+        if getattr(self, "_large_switching", False) and self.inspections.confidential:
+            inspections.confidential = True  # another view of the same scans
+        series = getattr(self, "series", None)
+        files = [*(getattr(self, "loaded_files", None) or ()), *(series.paths if series is not None else [])]
+        if any(data_folder.inside(path) for path in files):
+            inspections.confidential = True
+            if series is not None:
+                series.confidential = True
         self.inspections = inspections
         self.clouds = inspections.clouds
         self.align_steps = None
@@ -1230,6 +1247,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             self.notify("Detect changes first", "Then Align again leaves out what changed", "info")
         self._worker = AlignWorker(source, target, self.settings.data, fine=self.large_pair() is not None)
         self._worker.progress.connect(self.sidebar.show_icp_progress)
+        self._worker.searching.connect(self.sidebar.show_align_searching)
         self._worker.done.connect(self._on_aligned)
         self._worker.start()
 
@@ -1239,6 +1257,9 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             self.sidebar.set_aligning(False)
             if self._detect_after_align:
                 QTimer.singleShot(0, self.align)
+            return
+        if steps[-1].fitness < NO_MATCH:
+            self._alignment_failed()
             return
         self.align_steps = steps
         rounds = len(steps) - 1
@@ -1258,6 +1279,13 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         if rounds >= self.settings.data.max_iterations:
             self._align_note = (self._align_note + "\n" if self._align_note else "") + \
                 "Stopped at the round limit, it may not be finished"
+        extra = []
+        self._refit_after_align = getattr(self.sender(), "searched", False)
+        if self._refit_after_align:
+            extra.append("The scans started far apart: check that they now sit on each other")
+        if steps[-1].fitness < WEAK_MATCH:
+            extra.append(f"Weak match: only {steps[-1].fitness:.0%} of the points found a partner")
+        self._align_note = "\n".join(([self._align_note] if self._align_note else []) + extra)
 
         if not self.settings.data.animate_alignment or rounds == 0:
             self._show_step(steps[-1].transformation, rounds)
@@ -1270,6 +1298,18 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self._animation.finished.connect(self._alignment_finished)
         self._animation.start()
 
+    def _alignment_failed(self):
+        """Next to nothing found a partner: say so instead of calling the scans aligned."""
+        self._detect_after_align = False
+        self.align_steps = None
+        self.scene.set_transform(self.source_name, np.eye(4))
+        self.sidebar.show_align_failed()
+        self._update_status()
+        self._series_analysis_changed()
+        self.statusBar().showMessage("Alignment failed", 5000)
+        self.notify("Could not align the scans", "Check that both show the same place and use the same units",
+                    "error", seconds=8)
+
     def _stable_parts(self):
         """Both scans without their changed points (and a margin around them), for aligning on what did
         not change. None if no changes were found yet."""
@@ -1280,7 +1320,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         b = np.asarray(self.clouds[self.source_name].points)
         if len(result.changed_a) != len(a) or len(result.changed_b) != len(b):
             return None
-        keep_a, keep_b = ~result.changed_a, ~result.changed_b
+        keep_a = ~(result.changed_a | result.not_covered_a)
+        keep_b = ~(result.changed_b | result.not_covered_b)
         matrix = self.scene.matrices[self.source_name]
         shown_b = b @ matrix[:3, :3].T + matrix[:3, 3]  # the areas are in the shown (aligned) position
         for area in result.areas:  # leave out the whole box of every area (its edges change too)
@@ -1302,6 +1343,10 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
 
     def _alignment_finished(self):
         self.sidebar.set_aligning(False)
+        if getattr(self, "_refit_after_align", False):  # the view still spans the old gap between the scans
+            self._refit_after_align = False
+            points = np.asarray(self.clouds[self.target_name].points)
+            self.scene.focus_on(*np.percentile(points, [0.5, 99.5], axis=0))
         self._update_status()
         self._series_analysis_changed()
         if self._detect_after_align:
@@ -1362,7 +1407,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             self.clouds[self.target_name], aligned_b, threshold, data.min_area_points,
             overview=self.large_pair() is not None and not self.in_large_detail(),
             find_moves=data.find_moves, detail=self.in_large_detail(),
-            from_below=self.inspections.from_below,
+            from_below=self.inspections.from_below, skip_uncovered=data.skip_uncovered,
         )
         self._change_worker.done.connect(self._on_changes)
         self._change_worker.start()
@@ -1382,8 +1427,12 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self.statusBar().showMessage(f"Change detection took {seconds:.1f} s", 4000)
         self._show_change_result(result)
         count = len(result.areas)
-        self.notify(f"{count} changed area{'s' if count != 1 else ''} found" if count else "No changes found",
-                    f"threshold {result.threshold * 100:.1f} cm · {seconds:.1f} s", "success" if count else "info")
+        if result.share_changed > SUSPICIOUS_SHARE:
+            self.notify(f"{result.share_changed:.0%} of the points differ: check the alignment",
+                        "Scans that are not lined up show changes almost everywhere", "warning", seconds=8)
+        else:
+            self.notify(f"{count} changed area{'s' if count != 1 else ''} found" if count else "No changes found",
+                        f"threshold {result.threshold * 100:.1f} cm · {seconds:.1f} s", "success" if count else "info")
         before, after = self._detect_before, self.pose_state()
         if not self.in_large_detail():
             self.history.push("Detect Changes", lambda: self.apply_pose(after), lambda: self.apply_pose(before))
@@ -1402,6 +1451,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             dict(zip(names, (result.changed_a, result.changed_b))),
             dict(zip(names, (result.distance_a, result.distance_b))),
             limit,
+            not_covered=dict(zip(names, (result.not_covered_a, result.not_covered_b))),
         )
         self._draw_areas(result)
 
@@ -1412,6 +1462,10 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             summary = "<b>No changes found</b>"
         summary += f"<br>Threshold {result.threshold * 100:.1f} cm"
         summary += " (auto)" if self.settings.data.auto_threshold else ""
+        uncovered_a = result.not_covered_a.sum() / max(len(result.not_covered_a), 1)
+        uncovered_b = result.not_covered_b.sum() / max(len(result.not_covered_b), 1)
+        summary += (f"<br>Not covered (grey): {names[0]} {uncovered_a:.1%}, "
+                    f"{names[1]} {uncovered_b:.1%}")
         if result.lod is not None:
             from volumes import format_volume
 
@@ -1589,6 +1643,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             self.sidebar.clear_changes_result("No changes detected yet (cleared because B moved)")
 
     def _update_status(self):
+        self.update_data_badge()
         counts = "   ".join(f"{name[-1]}: {len(cloud.points):,} points" for name, cloud in self.clouds.items())
         pose = "aligned" if self.align_steps else "original pose"
         self.status.setText(
@@ -1615,6 +1670,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
                 data["large"] = large
         return {
             "data": data,
+            "confidential": self.confidential_open(),
             "view": {
                 "colors": {name: list(rgba) for name, rgba in self.colors.items()},
                 "background": list(view.background),
@@ -1639,6 +1695,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
                 "auto_threshold": self.sidebar.auto_threshold.isChecked(),
                 "threshold": self.sidebar.threshold.value(),
                 "min_area_points": self.sidebar.min_area_points.value(),
+                "skip_uncovered": self.sidebar.skip_uncovered.isChecked(),
             },
             "camera": {
                 "position": list(camera.position), "focal_point": list(camera.focal_point),
@@ -1653,6 +1710,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         }
 
     def write_project(self, path):
+        if not self._may_save(path):
+            return False
         self.large_back_to_overview()  # the project keeps the overview (full detail stays in the files)
         scans = None
         if self.loaded_files and self.series is None:  # a series is stored as a whole instead
@@ -1666,27 +1725,26 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self.statusBar().showMessage(f"Saved {Path(path).name}", 4000)
         self.notify("Project saved", Path(path).name, "success")
         self.discard_recovery()
+        self.update_data_badge()
 
     def save_project(self):
         if not self.project_path:
             return self.save_project_as()
-        self.write_project(self.project_path)
-        return True
+        return self.write_project(self.project_path) is not False
 
     def save_project_as(self):
-        start = self.project_path or str(Path.home() / f"Untitled{PROJECT_EXTENSION}")
+        start = self.project_path or str(self._save_start("projects") / f"Untitled{PROJECT_EXTENSION}")
         path, _ = QFileDialog.getSaveFileName(self, "Save Project", start, PROJECT_FILTER)
-        if not path:
+        if not path or not self._may_save(path):
             return False
         if not path.endswith(PROJECT_EXTENSION):
             path += PROJECT_EXTENSION
-        self.write_project(path)
-        return True
+        return self.write_project(path) is not False
 
     def open_project_dialog(self):
         if not self.maybe_save():
             return
-        start = str(Path(self.project_path).parent) if self.project_path else str(Path.home())
+        start = str(Path(self.project_path).parent) if self.project_path else str(self._save_start("projects"))
         path, _ = QFileDialog.getOpenFileName(self, "Open Project", start, PROJECT_FILTER)
         if path:
             self.open_project(path, ask=False)
@@ -1705,6 +1763,9 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
         self.project_path = str(path)
+        if state.get("confidential") or data_folder.inside(path):
+            self._mark_confidential()
+        self.update_data_badge()
         self.history.clear()
         self._add_recent(path)
         self._update_title()
@@ -1778,6 +1839,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             side.auto_threshold.setChecked(detection.get("auto_threshold", True))
             side.threshold.setValue(detection.get("threshold", side.threshold.value()))
             side.min_area_points.setValue(detection.get("min_area_points", side.min_area_points.value()))
+            side.skip_uncovered.setChecked(detection.get("skip_uncovered", True))
 
             matrix = np.array(alignment.get("matrix", np.eye(4).ravel()), dtype=float).reshape(4, 4)
             self.apply_pose({"matrix": matrix, "steps": project.steps_from_json(alignment.get("steps")),
@@ -1836,7 +1898,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
                           "max_iterations": default_data.max_iterations, "animate": default_data.animate_alignment},
             "detection": {"auto_threshold": default_data.auto_threshold,
                           "threshold": default_data.change_threshold * 100,
-                          "min_area_points": default_data.min_area_points},
+                          "min_area_points": default_data.min_area_points,
+                          "skip_uncovered": default_data.skip_uncovered},
             "navigation": "Orbit",
             "panel": {"page": 0, "visible": True},
         }
@@ -1891,9 +1954,10 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
     # Export and dialogs
 
     def export_screenshot(self):
-        start = str(Path.home() / f"{Path(self.project_path).stem if self.project_path else 'Subdron view'}.png")
+        stem = Path(self.project_path).stem if self.project_path else "Subdron view"
+        start = str(self._save_start("exports") / f"{stem}.png")
         path, _ = QFileDialog.getSaveFileName(self, "Export Screenshot", start, "PNG image (*.png)")
-        if path:
+        if path and self._may_save(path):
             self.scene.capture(path)
             self.statusBar().showMessage(f"Saved {Path(path).name}", 4000)
             self.notify("Screenshot saved", Path(path).name, "success")
@@ -1907,16 +1971,89 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         height, width, _ = pixels.shape
         image = QImage(pixels.data, width, height, 3 * width, QImage.Format_RGB888).copy()
         QApplication.clipboard().setImage(image)
-        self.notify("View copied", "Paste it anywhere as a picture", "success")
+        if self.confidential_open():
+            self.notify("View copied: it shows confidential data", "Paste it only where the data may go", "warning",
+                        seconds=8)
+        else:
+            self.notify("View copied", "Paste it anywhere as a picture", "success")
         return image
 
     def _export_path(self, title, suffix, file_filter):
         stem = Path(self.project_path).stem if self.project_path else "Subdron"
-        start = str(Path.home() / f"{stem} {title.lower()}{suffix}")
+        start = str(self._save_start("exports") / f"{stem} {title.lower()}{suffix}")
         path, _ = QFileDialog.getSaveFileName(self, f"Export {title}", start, file_filter)
         if path and not path.lower().endswith(suffix):
             path += suffix
-        return path
+        return path if not path or self._may_save(path) else ""
+
+    # The data folder (confidential scans, see data_folder.py)
+
+    def data_sources(self):
+        """The files the shown scans came from."""
+        series = list(self.series.paths) if self.series is not None else []
+        return [*(self.loaded_files or ()), *series, *([self.project_path] if self.project_path else [])]
+
+    def confidential_open(self):
+        shown = [self.inspections, self.series]
+        return any(getattr(item, "confidential", False) for item in shown) or \
+            any(data_folder.inside(source) for source in self.data_sources())
+
+    def _mark_confidential(self):
+        for item in (self.inspections, self.series):
+            if item is not None:
+                item.confidential = True
+
+    @staticmethod
+    def _save_start(kind):
+        return data_folder.workspace(kind) or Path.home()
+
+    def _may_save(self, path):
+        if data_folder.folder() is None or data_folder.inside(path) or not self.confidential_open():
+            return True
+        self.notify("Not saved: that is outside the data folder",
+                    "Scans from the data folder are open, so files are only saved inside it", "error", seconds=8)
+        return False
+
+    def update_data_badge(self):
+        configured = data_folder.configured()
+        if configured is None:
+            text, color = "", style.TEXT_DIM
+        elif data_folder.folder() is None:
+            text, color = "Data folder not found", style.WARNING
+        elif self.confidential_open():
+            text, color = "● Confidential data open", style.WARNING
+        else:
+            text, color = "Data folder set", style.TEXT_DIM
+        self.data_badge.setText(text)
+        self.data_badge.setStyleSheet(f"color: {color}; padding: 0 8px;")
+        self.data_badge.setToolTip(str(configured or ""))
+        self.data_badge.setVisible(bool(text))
+
+    def choose_data_folder(self):
+        """File > Set Data Folder. Returns True when one was set."""
+        path = QFileDialog.getExistingDirectory(self, "The folder that holds the confidential scans",
+                                                str(data_folder.folder() or Path.home()))
+        if not path:
+            return False
+        self.use_data_folder(path)
+        return True
+
+    def use_data_folder(self, path):
+        data_folder.set_folder(path)
+        self.update_data_badge()
+        if path is None:
+            self.notify("No data folder any more", "Files already in it stay there", "info")
+            return
+        found = data_folder.risks(path)
+        if found:
+            self.notify("This folder is not a safe place", ". ".join(found), "warning", seconds=12)
+        else:
+            self.notify("Data folder set", "The app's copies of scans are now kept inside it", "success", seconds=6)
+
+    def open_from_data_folder(self):
+        if data_folder.folder() is None and not self.choose_data_folder():
+            return False
+        return self.load_files()
 
     def edit_report_details(self, export=False):
         """Client, site, inspector, remarks for the report. Returns False when cancelled."""

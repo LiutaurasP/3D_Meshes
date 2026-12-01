@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import open3d as o3d
+from scipy.spatial import cKDTree
 
 from datasets import generate
 from datasets.sonar import ScanSettings
@@ -35,6 +36,7 @@ class Inspections:
     large: object = None  # large_scans.LargePair when the scans stay on disk (overview + full detail)
     truth_changes: list = field(default_factory=list)  # true changes as boxes (examples written to disk)
     from_below: bool = False  # a hull scanned from below: out is down and sideways, the camera starts under it
+    confidential: bool = False  # came from the data folder: only saved inside it (see data_folder.py)
 
 
 def misalign(cloud, rotation_deg, translation):
@@ -208,6 +210,7 @@ class Series:
     notes: list = field(default_factory=list)
     paths: list = field(default_factory=list)  # files they came from ([] for the example)
     dates: list = field(default_factory=list)  # when each scan was made (datetime.date or None)
+    confidential: bool = False  # as in Inspections
 
     def pair(self, older, newer):
         """Inspections comparing two scans: older is scan A, newer is scan B."""
@@ -217,7 +220,7 @@ class Series:
                  if index < len(self.kinds)}
         return Inspections(title=f"{self.names[older]} → {self.names[newer]}", change="",
                            clouds={"Scan A": self.clouds[older], "Scan B": self.clouds[newer]},
-                           intensity=intensity, offset=self.offset, kinds=kinds)
+                           intensity=intensity, offset=self.offset, kinds=kinds, confidential=self.confidential)
 
 
 def load_series(paths, options=None):
@@ -288,7 +291,7 @@ POINT_TO_PLANE = "point-to-plane"
 
 
 def icp_steps(source, target, max_distance=0.5, max_iterations=30, tolerance=1e-6,
-              max_points=None, on_step=None, method=POINT_TO_POINT):
+              max_points=None, on_step=None, method=POINT_TO_POINT, init=None):
     """Point-to-point ICP that keeps the result of every iteration.
 
     Same method as register_point_clouds in registration.py, but it runs
@@ -316,7 +319,7 @@ def icp_steps(source, target, max_distance=0.5, max_iterations=30, tolerance=1e-
         estimation = registration.TransformationEstimationPointToPoint()
     one_iteration = registration.ICPConvergenceCriteria(max_iteration=1)
 
-    current = np.eye(4)
+    current = np.eye(4) if init is None else np.array(init, dtype=float)
     start = registration.evaluate_registration(source, target, max_distance, current)
     steps = [AlignStep(current.copy(), start.fitness, start.inlier_rmse)]
 
@@ -342,3 +345,125 @@ def icp_steps(source, target, max_distance=0.5, max_iterations=30, tolerance=1e-
             break
 
     return steps
+
+
+NO_MATCH = 0.05  # fitness below this: next to nothing found a partner, the scans are not aligned
+# Another starting position is only searched when the scans barely match where they are. A search
+# judges by how much fits, so with scans that overlap only partly it could replace a correct
+# result with a wrong one that overlaps more.
+SEARCH_BELOW = 0.3  # fitness before aligning
+# ... how good ICP's own result has to be so that no other starting position is searched
+GOOD_MATCH = 0.995  # fitness on the coarse copies
+CLOSE_FIT = 0.4  # and their RMSE, as a share of the coarse cube size
+BETTER_BY = 0.03  # another starting position is only used if it is clearly better
+ON_SURFACE = 0.15  # in coarse cube sizes: closer than this to the other surface is "on it"
+AGAINST = 4.0  # how much a point near the other surface but off it counts against a position
+SLIDES = (-0.45, -0.35, -0.25, -0.15, -0.07, 0.07, 0.15, 0.25, 0.35, 0.45)  # of the scan's length
+MAX_TILT = 25.0  # degrees: surveys are level, a start that tips the scan over is a wrong match
+
+
+def _coarse_copy(cloud, cell):
+    small = cloud.voxel_down_sample(cell)
+    small.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=3 * cell, max_nn=30))
+    return small
+
+
+def coarse_start(source, target, matrix, on_status=None):
+    """A better starting position for ICP when the scans are too far apart for it, or None.
+
+    ICP only pairs points that are within the match distance, so it cannot bring together
+    scans that start farther apart. Here small copies of both scans are tried from other
+    starting positions (the two middles on top of each other, slid along the length, and matching
+    local shapes),
+    each followed by ICP with a shrinking match distance. matrix is where ICP got to on its
+    own: a new position is only returned if it fits clearly better than that.
+    """
+    registration = o3d.pipelines.registration
+    extent = np.linalg.norm(np.ptp(np.asarray(target.points), axis=0))
+    cell = float(np.clip(extent / 150, 0.05, 2.0))
+    small_source, small_target = _coarse_copy(source, cell), _coarse_copy(target, cell)
+    if min(len(small_source.points), len(small_target.points)) < 50:
+        return None
+
+    tree = cKDTree(np.asarray(small_target.points))
+    surface, facing = np.asarray(small_target.points), np.asarray(small_target.normals)
+    points = np.asarray(small_source.points)
+
+    def quality(candidate):
+        """(score, evaluation). Points that lie on the other surface count for a position, points
+        that are near it but off it count against, much more strongly; points with nothing near
+        count neither way, since the scans may overlap only partly."""
+        found = registration.evaluate_registration(small_source, small_target, cell, candidate)
+        moved = points @ candidate[:3, :3].T + candidate[:3, 3]
+        distance, index = tree.query(moved, distance_upper_bound=2 * cell, workers=-1)
+        near = np.isfinite(distance)
+        off = np.abs(np.einsum("ij,ij->i", moved[near] - surface[index[near]], facing[index[near]]))
+        on_it = int(np.sum(off < ON_SURFACE * cell))
+        return (on_it - AGAINST * (len(off) - on_it)) / len(points), found
+
+    own_score, own = quality(matrix)
+    if own.fitness >= GOOD_MATCH and own.inlier_rmse < CLOSE_FIT * cell:
+        return None
+    if on_status:
+        on_status()
+
+    middles = np.eye(4)
+    middles[:3, 3] = (np.asarray(small_target.points).mean(axis=0)
+                      - np.asarray(small_source.points).mean(axis=0))
+    starts = [np.array(matrix), middles]
+    # Scans that overlap only partly do not have their middles in the same place: also try sliding
+    # scan B along scan A's length
+    flat = np.asarray(small_target.points)[:, :2]
+    axis = np.linalg.svd(flat - flat.mean(axis=0), full_matrices=False)[2][0]
+    length = np.ptp(flat @ axis)
+    for share in SLIDES:
+        slid = middles.copy()
+        slid[:2, 3] += share * length * axis
+        starts.append(slid)
+
+    def shapes(cloud):
+        search = o3d.geometry.KDTreeSearchParamHybrid(radius=5 * cell, max_nn=100)
+        return registration.compute_fpfh_feature(cloud, search)
+
+    source_shapes, target_shapes = shapes(small_source), shapes(small_target)
+    for seed in range(3):
+        o3d.utility.random.seed(seed)
+        found = registration.registration_ransac_based_on_feature_matching(
+            small_source, small_target, source_shapes, target_shapes, True, 1.5 * cell,
+            registration.TransformationEstimationPointToPoint(False), 3,
+            [registration.CorrespondenceCheckerBasedOnEdgeLength(0.9),
+             registration.CorrespondenceCheckerBasedOnDistance(1.5 * cell)],
+            registration.RANSACConvergenceCriteria(100_000, 0.999))
+        starts.append(np.array(found.transformation))
+
+    best, best_score = None, own_score + BETTER_BY
+    for start in starts:
+        current = start
+        for reach, estimation in ((10, registration.TransformationEstimationPointToPoint()),
+                                  (4, registration.TransformationEstimationPointToPlane()),
+                                  (2, registration.TransformationEstimationPointToPlane()),
+                                  (1, registration.TransformationEstimationPointToPlane())):
+            current = np.array(registration.registration_icp(
+                small_source, small_target, reach * cell, current, estimation,
+                registration.ICPConvergenceCriteria(max_iteration=60)).transformation)
+        if np.degrees(np.arccos(np.clip(current[2, 2], -1, 1))) > MAX_TILT:
+            continue
+        score = quality(current)[0]
+        if score > best_score:
+            best, best_score = current, score
+    return best
+
+
+def align_scans(source, target, max_distance=0.5, on_searching=None, **options):
+    """icp_steps, plus a search for a starting position when the scans are too far apart.
+
+    Returns (steps, searched): searched is True when such a start was found and used. The
+    first step is then still the position the scans were in, so animations start there.
+    """
+    steps = icp_steps(source, target, max_distance=max_distance, **options)
+    if steps[0].fitness >= SEARCH_BELOW:
+        return steps, False
+    start = coarse_start(source, target, steps[-1].transformation, on_searching)
+    if start is None:
+        return steps, False
+    return [steps[0]] + icp_steps(source, target, max_distance=max_distance, init=start, **options), True

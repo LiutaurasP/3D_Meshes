@@ -31,6 +31,8 @@ from pathlib import Path
 
 import numpy as np
 
+import data_folder
+
 TILE = 5.0  # metres
 LEVELS = (0.05, 0.10, 0.20)  # overview cube sizes in metres (all divide TILE, so cubes never cross tiles)
 CHUNK = 2_000_000  # points read at a time
@@ -45,6 +47,8 @@ def cache_root():
     """Folder for scan stores and example files (SUBDRON_CACHE overrides it, e.g. in tests)."""
     if os.environ.get("SUBDRON_CACHE"):
         return Path(os.environ["SUBDRON_CACHE"])
+    if data_folder.workspace("cache") is not None:  # copies of confidential scans stay with them
+        return data_folder.workspace("cache")
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Caches" / "Subdron Sonar Studio"
     if sys.platform.startswith("win"):

@@ -47,6 +47,9 @@ args = parser.parse_args()
 import tempfile  # noqa: E402
 
 os.environ["SUBDRON_CACHE"] = tempfile.mkdtemp(prefix="subdron-smoke-cache-")
+# ... and a real data folder that was set on this computer is never used or changed
+os.environ.pop("SUBDRON_DATA", None)
+os.environ["SUBDRON_DATA_CONFIG"] = os.path.join(tempfile.mkdtemp(prefix="subdron-smoke-config-"), "data_folder")
 
 from tests.no_dialogs import block_dialogs  # noqa: E402
 
@@ -317,11 +320,35 @@ def after_detection():
     check("change colours are used", "Change (m): - removed / + added" in window.scene.plotter.scalar_bars.keys())
     window.sidebar.color_mode.setCurrentText("Per scan")
 
+    # Exercise the missing-coverage display even if this example has full coverage.
+    from viewer.scene import NOT_COVERED_GREY
+
+    scene = window.scene
+    masks = {"Scan A": result.not_covered_a.copy(), "Scan B": result.not_covered_b.copy()}
+    masks["Scan B"][np.flatnonzero(~result.changed_b)[0]] = True
+    scene.set_changes({"Scan A": result.changed_a, "Scan B": result.changed_b},
+                      {"Scan A": result.distance_a, "Scan B": result.distance_b},
+                      scene.change_limit, not_covered=masks)
+    grey = scene.highlight_actors["not_covered"]["Scan B"]
+    check("uncovered points are grey", grey.GetVisibility() and np.allclose(grey.prop.color.float_rgb, NOT_COVERED_GREY, atol=1/255))
+    scene.set_visible("Scan B", False)
+    check("uncovered points follow scan visibility", not grey.GetVisibility())
+    scene.set_visible("Scan B", True)
+    window.sidebar.color_mode.setCurrentText("Change")
+    check("uncovered points remain marked in Change mode", bool(scene.highlight_actors["not_covered"]))
+    window.sidebar.color_mode.setCurrentText("Per scan")
+    window._show_change_result(result)
+    check("coverage percentages are shown", "Not covered (grey)" in window.sidebar.change_info.text())
+    check("the corner note is there exactly when something is grey",
+          (window.scene.coverage_actor is not None)
+          == bool(any(mask.any() for mask in window.scene.masks["not_covered"].values())))
+
     steps = window.align_steps
     window.sidebar.reset_align_button.click()
     actor = window.scene.actors["Scan B"]  # look it up again, clearing the changes rebuilds the actors
     check("reset puts B back", np.allclose(actor.user_matrix, np.eye(4)) and window.align_steps is None)
     check("moving B clears the detected changes", window.change_result is None and not window.scene.area_actors)
+    check("moving B clears coverage highlights", not window.scene.highlight_actors["not_covered"])
 
     # True change highlight follows B when it moves
     window.sidebar.truth.setChecked(True)
@@ -1760,8 +1787,37 @@ def advanced_tutorial_done():
     run_plan(plan, finish)
 
 
+def data_folder_checks():
+    """Confidential scans stay marked in saved and recovered work, whose files are only known by name."""
+    import shutil
+    import tempfile
+
+    import data_folder
+
+    folder, elsewhere = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+    window.use_data_folder(folder)
+    window._mark_confidential()
+    saved = folder / "confidential.subdron"
+    check("a project saves inside the data folder", window.write_project(str(saved)) is not False)
+    check("...and not outside it", window.write_project(str(elsewhere / "leak.subdron")) is False
+          and not (elsewhere / "leak.subdron").exists())
+    recovered = elsewhere / "recovered.subdron"
+    shutil.copy(saved, recovered)
+    window.inspections.confidential = False
+    window.open_project(str(recovered), ask=False)
+    window.project_path = None  # as after crash recovery
+    window.update_data_badge()
+    check("recovered work is still marked as confidential",
+          window.confidential_open() and window.data_badge.text().endswith("Confidential data open"))
+    check("...and cannot be saved outside the data folder", not window._may_save(str(elsewhere / "leak.subdron")))
+    data_folder.set_folder(None)
+    window.update_data_badge()
+
+
 def finish():
     from tests.no_dialogs import blocked
+
+    data_folder_checks()
 
     check("no window waited for a click during the test", not blocked)
 

@@ -10,6 +10,7 @@ import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog
 
+import data_folder
 from scan_formats import FILE_FILTER as SCAN_FILES
 from viewer import project
 from viewer.animation import CompareAllWorker, SeriesWorker
@@ -23,7 +24,7 @@ class SeriesMixin:
     def open_series_dialog(self):
         """Pick all scans of one place (oldest first when the file names start with a date)."""
         paths, _ = QFileDialog.getOpenFileNames(self, "Import Scan Series: select all scans of the same place",
-                                                "", SCAN_FILES)
+                                                str(data_folder.folder() or ""), SCAN_FILES)
         if not paths:
             return False
         if len(paths) < 2:

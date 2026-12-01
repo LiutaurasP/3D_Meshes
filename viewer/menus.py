@@ -72,6 +72,11 @@ def build_menus(window):
     file_menu.addSeparator()
     file_menu.addAction(action(window, "Import Two Scans…", window.load_files, "Ctrl+Shift+I"))
     file_menu.addAction(action(window, "Import Scan Series…", lambda: window.open_series_dialog()))
+    file_menu.addSeparator()
+    file_menu.addAction(action(window, "Open from Data Folder…", window.open_from_data_folder))
+    file_menu.addAction(action(window, "Set Data Folder…", window.choose_data_folder))
+    file_menu.addAction(action(window, "Stop Using the Data Folder", lambda: window.use_data_folder(None)))
+    file_menu.addSeparator()
     examples = file_menu.addMenu("Example Scenes")
     for key, scene in SCENES.items():
         examples.addAction(action(window, scene.title, lambda _=False, k=key: window.pick_scene(k)))

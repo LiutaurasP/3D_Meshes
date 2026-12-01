@@ -163,6 +163,10 @@ CHAPTERS = [
      "Points further than the <b>threshold</b> count as changed and are grouped into areas.</p>" + keys_table([
          ("<b>Auto threshold</b>", "picked from the noise in the data (recommended)"),
          ("<b>Smallest area</b>", "smaller groups of changed points are ignored as noise"),
+         ("<b>Grey</b>", "only one scan covers this place, so it is not counted as a change"),
+         ("<b>Ignore areas only one scan covers</b>", "switch off if something may have vanished with nothing "
+                                                      "behind or below it. A wall one scan did not reach higher "
+                                                      "up can still show as a change"),
          ("<b>+ added</b>", "something new: an object, sediment, a bulge"),
          ("<b>&minus; removed</b>", "something gone: scour, a hole, a missing rock"),
          ("<b>Volume</b>", "m³ added or removed per area, with its error margin (± m³)"),

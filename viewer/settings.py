@@ -65,6 +65,7 @@ class DataSettings:
     change_threshold: float = 0.10  # metres, used when auto_threshold is off
     auto_threshold: bool = True
     min_area_points: int = 15
+    skip_uncovered: bool = True  # places only one scan covers are shown grey and not counted as changes
     find_moves: bool = True  # recognise objects that moved (removed + added of the same shape), see displaced.py
 
 

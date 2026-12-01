@@ -2,7 +2,7 @@ import numpy as np
 from PySide6.QtCore import QElapsedTimer, QObject, QThread, QTimer, Signal
 from scipy.spatial.transform import Rotation, Slerp
 
-from viewer.pipeline import build_inspections, icp_steps, load_inspections
+from viewer.pipeline import NO_MATCH, align_scans, build_inspections, load_inspections
 
 
 def interpolate(start, end, t):
@@ -18,6 +18,7 @@ class AlignWorker(QThread):
     """Runs ICP off the GUI thread so the window stays responsive on big scans."""
 
     progress = Signal(int, int)  # round, max rounds
+    searching = Signal()  # too far apart for ICP: looking for a starting position
     done = Signal(list)
 
     def __init__(self, source, target, data_settings, fine=False):
@@ -25,18 +26,20 @@ class AlignWorker(QThread):
         self.source = source
         self.target = target
         self.data = data_settings
+        self.searched = False  # a starting position was searched for and used
         self.fine = fine  # huge scans: a last close step on the (low noise) overview, see large_scans.fine_align
 
     def run(self):
-        steps = icp_steps(
+        steps, self.searched = align_scans(
             self.source, self.target,
+            on_searching=self.searching.emit,
             max_distance=self.data.max_correspondence_distance,
             max_iterations=self.data.max_iterations,
             max_points=self.data.max_icp_points,
             on_step=self.progress.emit,
             method=self.data.icp_method,
         )
-        if self.fine:
+        if self.fine and steps[-1].fitness >= NO_MATCH:
             from large_scans import fine_align
 
             steps += fine_align(self.source, self.target, steps[-1].transformation)[1:]
@@ -49,7 +52,7 @@ class ChangeWorker(QThread):
     done = Signal(object)  # ChangeResult
 
     def __init__(self, cloud_a, aligned_b, threshold, min_area_points, overview=False, find_moves=True,
-                 detail=False, from_below=False):
+                 detail=False, from_below=False, skip_uncovered=True):
         super().__init__()
         self.from_below = from_below  # a hull scanned from below: normals point out of the hull
         self.detail = detail  # every point of a huge scan: the smallest area is set from the density
@@ -59,6 +62,7 @@ class ChangeWorker(QThread):
         self.min_area_points = min_area_points
         self.overview = overview  # huge scans: the automatic threshold is at least 4 cm on the overview
         self.find_moves = find_moves
+        self.skip_uncovered = skip_uncovered
 
     def run(self):
         from change_detection import detect_changes
@@ -82,7 +86,7 @@ class ChangeWorker(QThread):
 
             viewpoint = default_viewpoint(np.asarray(self.cloud_a.points), from_below=True)
         result = detect_changes(self.cloud_a, self.aligned_b, threshold=threshold, min_area_points=min_points,
-                                viewpoint=viewpoint)
+                                viewpoint=viewpoint, skip_uncovered=self.skip_uncovered)
         measure_areas(result, self.cloud_a.points, self.aligned_b.points, viewpoint)  # volumes and confidence
         if self.find_moves:
             try:
@@ -183,7 +187,8 @@ class LargeWorker(QThread):
                 self.done.emit(threshold)
             elif self.job == "sweep":
                 self.done.emit(large_scans.sweep(self.pair, v["matrix"], v.get("viewpoint"), v.get("threshold"),
-                                                 on_progress=self.progress.emit, should_stop=stop))
+                                                 on_progress=self.progress.emit, should_stop=stop,
+                                                 skip_uncovered=v.get("skip_uncovered", True)))
             elif self.job == "open":
                 pair = large_scans.open_pair(v["paths"], v["options"], cell=v.get("cell"), section=v.get("section"),
                                              on_progress=self.progress.emit, should_stop=stop)

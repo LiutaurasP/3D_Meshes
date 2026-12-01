@@ -430,6 +430,7 @@ class Sidebar(QWidget):
         data.change_threshold = self.threshold.value() / 100
         data.min_area_points = self.min_area_points.value()
         data.find_moves = self.find_moves.isChecked()
+        data.skip_uncovered = self.skip_uncovered.isChecked()
         return data
 
     def set_offset(self, rotation, translation):
@@ -560,6 +561,17 @@ class Sidebar(QWidget):
         self.align_progress.setValue(iteration)
         self.align_info.setText(f"Running ICP… round {iteration}")
 
+    def show_align_searching(self):
+        self.align_progress.setVisible(True)
+        self.align_progress.setRange(0, 0)
+        self.align_info.setText("Far apart: looking for a starting position…")
+
+    def show_align_failed(self):
+        self.set_aligning(False)
+        self.align_progress.setVisible(False)
+        self.align_info.setText("<b>Could not align.</b> Next to no points of one scan are near the other. "
+                                "Check that both show the same place and use the same units.")
+
     def show_align_step(self, step, last_step, result, note=""):
         self.align_progress.setVisible(step < last_step)
         self.align_progress.setRange(0, last_step)
@@ -602,6 +614,11 @@ class Sidebar(QWidget):
         self.min_area_points = form.row("Smallest area", spin(1, 10_000, data.min_area_points, 5, suffix=" points"),
                                         "Smaller groups of changed points are treated as noise")
         card.add(form)
+        self.skip_uncovered = QCheckBox("Ignore areas only one scan covers")
+        self.skip_uncovered.setChecked(data.skip_uncovered)
+        self.skip_uncovered.setToolTip("Places the other scan has no data for are shown grey and not counted. Switch "
+                                       "off if something may have vanished with nothing at all behind it")
+        card.add(self.skip_uncovered)
         self.find_moves = QCheckBox("Recognise moved objects")
         self.find_moves.setChecked(data.find_moves)
         self.find_moves.setToolTip("A block or rock that moved shows up as a hole and a bump: recognise it as one "
