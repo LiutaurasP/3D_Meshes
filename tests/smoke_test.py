@@ -339,6 +339,9 @@ def after_detection():
     window.sidebar.color_mode.setCurrentText("Per scan")
     window._show_change_result(result)
     check("coverage percentages are shown", "Not covered (grey)" in window.sidebar.change_info.text())
+    check("the corner note is there exactly when something is grey",
+          (window.scene.coverage_actor is not None)
+          == bool(any(mask.any() for mask in window.scene.masks["not_covered"].values())))
 
     steps = window.align_steps
     window.sidebar.reset_align_button.click()
@@ -1784,8 +1787,37 @@ def advanced_tutorial_done():
     run_plan(plan, finish)
 
 
+def data_folder_checks():
+    """Confidential scans stay marked in saved and recovered work, whose files are only known by name."""
+    import shutil
+    import tempfile
+
+    import data_folder
+
+    folder, elsewhere = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+    window.use_data_folder(folder)
+    window._mark_confidential()
+    saved = folder / "confidential.subdron"
+    check("a project saves inside the data folder", window.write_project(str(saved)) is not False)
+    check("...and not outside it", window.write_project(str(elsewhere / "leak.subdron")) is False
+          and not (elsewhere / "leak.subdron").exists())
+    recovered = elsewhere / "recovered.subdron"
+    shutil.copy(saved, recovered)
+    window.inspections.confidential = False
+    window.open_project(str(recovered), ask=False)
+    window.project_path = None  # as after crash recovery
+    window.update_data_badge()
+    check("recovered work is still marked as confidential",
+          window.confidential_open() and window.data_badge.text().endswith("Confidential data open"))
+    check("...and cannot be saved outside the data folder", not window._may_save(str(elsewhere / "leak.subdron")))
+    data_folder.set_folder(None)
+    window.update_data_badge()
+
+
 def finish():
     from tests.no_dialogs import blocked
+
+    data_folder_checks()
 
     check("no window waited for a click during the test", not blocked)
 

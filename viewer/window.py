@@ -1117,6 +1117,15 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
 
     def _show_inspections(self, inspections, reset_camera=True):
         self.clear_measurements()  # lines belong to the scans they were drawn on
+        # The mark travels with the scans: a saved project only keeps file names, not where they were
+        if getattr(self, "_large_switching", False) and self.inspections.confidential:
+            inspections.confidential = True  # another view of the same scans
+        series = getattr(self, "series", None)
+        files = [*(getattr(self, "loaded_files", None) or ()), *(series.paths if series is not None else [])]
+        if any(data_folder.inside(path) for path in files):
+            inspections.confidential = True
+            if series is not None:
+                series.confidential = True
         self.inspections = inspections
         self.clouds = inspections.clouds
         self.align_steps = None
@@ -1661,6 +1670,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
                 data["large"] = large
         return {
             "data": data,
+            "confidential": self.confidential_open(),
             "view": {
                 "colors": {name: list(rgba) for name, rgba in self.colors.items()},
                 "background": list(view.background),
@@ -1753,6 +1763,9 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
         self.project_path = str(path)
+        if state.get("confidential") or data_folder.inside(path):
+            self._mark_confidential()
+        self.update_data_badge()
         self.history.clear()
         self._add_recent(path)
         self._update_title()
@@ -1981,14 +1994,21 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         return [*(self.loaded_files or ()), *series, *([self.project_path] if self.project_path else [])]
 
     def confidential_open(self):
-        return any(data_folder.inside(source) for source in self.data_sources())
+        shown = [self.inspections, self.series]
+        return any(getattr(item, "confidential", False) for item in shown) or \
+            any(data_folder.inside(source) for source in self.data_sources())
+
+    def _mark_confidential(self):
+        for item in (self.inspections, self.series):
+            if item is not None:
+                item.confidential = True
 
     @staticmethod
     def _save_start(kind):
         return data_folder.workspace(kind) or Path.home()
 
     def _may_save(self, path):
-        if data_folder.may_save(path, self.data_sources()):
+        if data_folder.folder() is None or data_folder.inside(path) or not self.confidential_open():
             return True
         self.notify("Not saved: that is outside the data folder",
                     "Scans from the data folder are open, so files are only saved inside it", "error", seconds=8)
