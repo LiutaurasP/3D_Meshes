@@ -430,6 +430,7 @@ class Sidebar(QWidget):
         data.change_threshold = self.threshold.value() / 100
         data.min_area_points = self.min_area_points.value()
         data.find_moves = self.find_moves.isChecked()
+        data.skip_uncovered = self.skip_uncovered.isChecked()
         return data
 
     def set_offset(self, rotation, translation):
@@ -613,6 +614,11 @@ class Sidebar(QWidget):
         self.min_area_points = form.row("Smallest area", spin(1, 10_000, data.min_area_points, 5, suffix=" points"),
                                         "Smaller groups of changed points are treated as noise")
         card.add(form)
+        self.skip_uncovered = QCheckBox("Ignore areas only one scan covers")
+        self.skip_uncovered.setChecked(data.skip_uncovered)
+        self.skip_uncovered.setToolTip("Places the other scan has no data for are shown grey and not counted. Switch "
+                                       "off if something may have vanished with nothing at all behind it")
+        card.add(self.skip_uncovered)
         self.find_moves = QCheckBox("Recognise moved objects")
         self.find_moves.setChecked(data.find_moves)
         self.find_moves.setToolTip("A block or rock that moved shows up as a hole and a bump: recognise it as one "

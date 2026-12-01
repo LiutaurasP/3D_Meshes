@@ -287,16 +287,55 @@ def test_coverage_keeps_large_normal_displacement():
     assert distances[1] == pytest.approx(1.0)
 
 
-def test_coverage_keeps_interior_gaps():
-    from scipy.spatial import cKDTree
-    from change_detection import signed_surface_distance
+def surface_with_gap(hole_depth=None):
+    """A flat square with a round part missing in the middle, filled again further down if hole_depth is given."""
+    x, y = (v.ravel() for v in np.meshgrid(np.arange(121) * 0.05, np.arange(121) * 0.05))
+    flat = np.column_stack([x, y, np.zeros_like(x)])
+    inside = (x - 3) ** 2 + (y - 3) ** 2 < 1
+    if hole_depth is None:
+        return flat, flat[~inside], inside
+    dug = flat.copy()
+    dug[inside, 2] = -hole_depth
+    return flat, dug, inside
 
-    # Two observed patches surround an interior gap. A missing surface here
-    # might be a removed part, not the edge of the survey.
-    target = np.array([[-1., 0., 0.], [1., 0., 0.]])
-    normals = np.array([[0., 1., 0.], [0., 1., 0.]])
-    query = np.array([[0., 0., 0.], [2., 0., 0.]])
-    distances, uncovered = signed_surface_distance(
-        query, target, normals, cKDTree(target), 0.05, return_coverage=True)
-    assert uncovered.tolist() == [False, True]
-    assert abs(distances[0]) == pytest.approx(1.0)
+
+def test_removed_material_with_a_surface_behind_it_is_a_change():
+    from large_scans import to_cloud
+
+    a, b, inside = surface_with_gap(hole_depth=1.0)
+    result = detect_changes(to_cloud(a), to_cloud(b), threshold=0.05)
+    assert not result.not_covered_a.any() and not result.not_covered_b.any()
+    assert result.changed_a[inside].mean() > 0.6  # all but the rim, which lies next to unchanged surface
+
+
+def test_a_gap_with_no_data_at_all_is_not_a_change():
+    from large_scans import to_cloud
+
+    a, b, inside = surface_with_gap()
+    result = detect_changes(to_cloud(a), to_cloud(b), threshold=0.05)
+    assert result.n_changed == 0
+    assert result.not_covered_a[inside].mean() > 0.3  # the middle of the gap is out of reach of any data
+
+
+def test_uncovered_areas_can_be_counted_again():
+    from large_scans import to_cloud
+
+    a, b, inside = surface_with_gap()
+    result = detect_changes(to_cloud(a), to_cloud(b), threshold=0.05, skip_uncovered=False)
+    assert not result.not_covered_a.any()
+    assert result.changed_a[inside].mean() > 0.3
+
+
+def slanted(points, limit):
+    return points[points[:, 0] < limit + 0.4 * points[:, 1]]
+
+
+def test_slanted_survey_edges_are_not_changes():
+    from large_scans import to_cloud
+
+    random = np.random.default_rng(4)
+    full = np.column_stack([random.uniform(0, 20, (40_000, 2)), random.normal(0, 0.01, 40_000)])
+    other = np.column_stack([random.uniform(0, 20, (40_000, 2)), random.normal(0, 0.01, 40_000)])
+    result = detect_changes(to_cloud(full), to_cloud(slanted(other, 8)), threshold=0.1)
+    assert result.areas == []
+    assert result.not_covered_a[full[:, 0] > 9 + 0.4 * full[:, 1]].all()

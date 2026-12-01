@@ -1305,7 +1305,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         b = np.asarray(self.clouds[self.source_name].points)
         if len(result.changed_a) != len(a) or len(result.changed_b) != len(b):
             return None
-        keep_a, keep_b = ~result.changed_a, ~result.changed_b
+        keep_a = ~(result.changed_a | result.not_covered_a)
+        keep_b = ~(result.changed_b | result.not_covered_b)
         matrix = self.scene.matrices[self.source_name]
         shown_b = b @ matrix[:3, :3].T + matrix[:3, 3]  # the areas are in the shown (aligned) position
         for area in result.areas:  # leave out the whole box of every area (its edges change too)
@@ -1391,7 +1392,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             self.clouds[self.target_name], aligned_b, threshold, data.min_area_points,
             overview=self.large_pair() is not None and not self.in_large_detail(),
             find_moves=data.find_moves, detail=self.in_large_detail(),
-            from_below=self.inspections.from_below,
+            from_below=self.inspections.from_below, skip_uncovered=data.skip_uncovered,
         )
         self._change_worker.done.connect(self._on_changes)
         self._change_worker.start()
@@ -1677,6 +1678,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
                 "auto_threshold": self.sidebar.auto_threshold.isChecked(),
                 "threshold": self.sidebar.threshold.value(),
                 "min_area_points": self.sidebar.min_area_points.value(),
+                "skip_uncovered": self.sidebar.skip_uncovered.isChecked(),
             },
             "camera": {
                 "position": list(camera.position), "focal_point": list(camera.focal_point),
@@ -1816,6 +1818,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             side.auto_threshold.setChecked(detection.get("auto_threshold", True))
             side.threshold.setValue(detection.get("threshold", side.threshold.value()))
             side.min_area_points.setValue(detection.get("min_area_points", side.min_area_points.value()))
+            side.skip_uncovered.setChecked(detection.get("skip_uncovered", True))
 
             matrix = np.array(alignment.get("matrix", np.eye(4).ravel()), dtype=float).reshape(4, 4)
             self.apply_pose({"matrix": matrix, "steps": project.steps_from_json(alignment.get("steps")),
@@ -1874,7 +1877,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
                           "max_iterations": default_data.max_iterations, "animate": default_data.animate_alignment},
             "detection": {"auto_threshold": default_data.auto_threshold,
                           "threshold": default_data.change_threshold * 100,
-                          "min_area_points": default_data.min_area_points},
+                          "min_area_points": default_data.min_area_points,
+                          "skip_uncovered": default_data.skip_uncovered},
             "navigation": "Orbit",
             "panel": {"page": 0, "visible": True},
         }

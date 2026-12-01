@@ -209,7 +209,7 @@ def overview_threshold(a, b, sample=300_000):
     return max(quick.threshold, OVERVIEW_MIN_THRESHOLD)
 
 
-def detail_change_detection(a, b, threshold=None, viewpoint=None):
+def detail_change_detection(a, b, threshold=None, viewpoint=None, skip_uncovered=True):
     """detect_changes + measure_areas on points in full detail, with a minimum area that fits the density."""
     from change_detection import detect_changes, estimate_spacing
     from volumes import measure_areas
@@ -217,7 +217,7 @@ def detail_change_detection(a, b, threshold=None, viewpoint=None):
     spacing = estimate_spacing(a)
     min_points = int(max(15, MIN_AREA_M2 / max(spacing, 1e-4) ** 2))
     result = detect_changes(to_cloud(a), to_cloud(b), threshold=threshold, min_area_points=min_points,
-                            viewpoint=viewpoint)
+                            viewpoint=viewpoint, skip_uncovered=skip_uncovered)
     measure_areas(result, a, b, viewpoint)
     return result
 
@@ -293,7 +293,7 @@ def refine_areas(pair, result, matrix, viewpoint=None, threshold=None, on_progre
         b, _ = pair.detail("Scan B", low, high, matrix)
         if len(a) < 100 or len(b) < 100:
             continue
-        local = detail_change_detection(a, b, threshold, viewpoint)
+        local = detail_change_detection(a, b, threshold, viewpoint, getattr(result, "skip_uncovered", True))
         same = [p for p in local.areas if _overlaps(p.low, p.high, area.low, area.high, gap=0.1)
                 and np.sign(p.peak) == np.sign(area.peak)]
         if not same:  # not there in full detail: the way points fell into the overview's cubes
@@ -320,7 +320,8 @@ def refine_areas(pair, result, matrix, viewpoint=None, threshold=None, on_progre
     return threshold
 
 
-def sweep(pair, matrix, viewpoint=None, threshold=None, window=10.0, on_progress=None, should_stop=None):
+def sweep(pair, matrix, viewpoint=None, threshold=None, window=10.0, on_progress=None, should_stop=None,
+          skip_uncovered=True):
     """Go through the whole scan in full detail, piece by piece. Returns (areas, threshold).
 
     Areas are found in windows of `window` metres; an area belongs to the window its middle is
@@ -357,7 +358,7 @@ def sweep(pair, matrix, viewpoint=None, threshold=None, window=10.0, on_progress
         b, _ = pair.detail("Scan B", low_m, high_m, matrix)
         if len(a) < 100 or len(b) < 100:
             continue
-        local = detail_change_detection(a, b, threshold, viewpoint)
+        local = detail_change_detection(a, b, threshold, viewpoint, skip_uncovered)
         for area in local.areas:
             middle = (np.asarray(area.low) + np.asarray(area.high)) / 2
             if np.all(middle[:2] >= core_low[:2]) and np.all(middle[:2] < core_high[:2]):

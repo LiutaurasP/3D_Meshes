@@ -98,7 +98,8 @@ def compare_pairs(clouds, pairs, settings, on_progress=None, known=None, should_
             moved.transform(matrix)
             threshold = None if settings.auto_threshold else settings.change_threshold
             changes = detect_changes(clouds[older], moved, threshold=threshold,
-                                     min_area_points=settings.min_area_points)
+                                     min_area_points=settings.min_area_points,
+                                     skip_uncovered=settings.skip_uncovered)
             measure_areas(changes, clouds[older].points, moved.points)
         results[(older, newer)] = Comparison(newer, matrix, steps, changes)
     if on_progress is not None:
