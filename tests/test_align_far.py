@@ -2,6 +2,7 @@
 
 import numpy as np
 import open3d as o3d
+import pytest
 
 import displaced
 from change_detection import ChangeArea, ChangeResult
@@ -54,12 +55,41 @@ def test_scans_close_together_are_left_to_icp():
     assert not check([0.1, 0.05, 0.0])
 
 
-def test_scans_a_few_metres_apart():
-    assert check([2.0, 0.6, 0.0])
+def test_scans_that_barely_match_at_the_start_are_searched_for():
+    assert check([0.0, 0.0, 6.0])
+
+
+@pytest.mark.parametrize("method", ["point-to-point", "point-to-plane"])
+def test_partly_overlapping_scans_are_left_to_icp(method):
+    """They start in place: the search must not trade that for a position where more happens to overlap."""
+    a, b = surface(seed=1), surface(seed=2)
+    a, b = a[a[:, 0] < 30], b[b[:, 0] > 8]
+    options = dict(max_iterations=300, max_points=30_000, method=method)
+    steps, searched = align_scans(cloud(b), cloud(a), **options)
+    plain = icp_steps(cloud(b), cloud(a), **options)
+    assert not searched
+    assert np.allclose(steps[-1].transformation, plain[-1].transformation)
 
 
 def test_scans_far_apart_and_turned():
     assert check([300.0, 90.0, 5.0], turn=40)
+
+
+@pytest.mark.parametrize("keep_a, keep_b", [(34, 4), (30, 8)])
+def test_scans_far_apart_that_overlap_only_partly(keep_a, keep_b):
+    a, b = surface(seed=1), surface(seed=2)
+    a, b = a[a[:, 0] < keep_a], b[b[:, 0] > keep_b]
+    moved = b + [300.0, 90.0, 5.0]
+    steps, _ = align_scans(cloud(moved), cloud(a), max_iterations=100, max_points=30_000, method="point-to-plane")
+    assert off_by(moved, b, steps[-1].transformation) < 0.03
+
+
+def test_too_little_overlap_is_never_a_confident_wrong_answer():
+    a, b = surface(seed=1), surface(seed=2)
+    a, b = a[a[:, 0] < 26], b[b[:, 0] > 14]
+    moved = b + [300.0, 90.0, 5.0]
+    steps, _ = align_scans(cloud(moved), cloud(a), max_iterations=100, max_points=30_000, method="point-to-plane")
+    assert steps[-1].fitness < NO_MATCH or off_by(moved, b, steps[-1].transformation) < 0.03
 
 
 def test_nothing_in_common_stays_unaligned():
