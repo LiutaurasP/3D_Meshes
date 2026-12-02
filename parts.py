@@ -56,18 +56,21 @@ def _object_name(size):
     return "Object"
 
 
-def find_parts(points, viewpoint=None, min_wall=0.04, min_object=40):
-    """Parts of a scan (list of Part, biggest first within each kind)."""
+def find_parts(points, viewpoint=None, min_wall=0.04, min_object=40, cell=CELL):
+    """Parts of a scan (list of Part, biggest first within each kind).
+
+    cell: the points are thinned to this first. Sparse scans need a bigger one (about twice
+    their point spacing), or neighbouring points no longer touch."""
     from change_detection import default_viewpoint
 
     points = np.asarray(points, dtype=float)
-    cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points)).voxel_down_sample(CELL)
+    cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points)).voxel_down_sample(cell)
     cloud, _ = cloud.remove_statistical_outlier(nb_neighbors=12, std_ratio=2.5)
     p = np.asarray(cloud.points)
     if len(p) < 50:
         return []
     viewpoint = default_viewpoint(p) if viewpoint is None else viewpoint
-    cloud.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=3 * CELL, max_nn=24))
+    cloud.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=3 * cell, max_nn=24))
     cloud.orient_normals_towards_camera_location(viewpoint)
     normals = np.asarray(cloud.normals)
     left = np.ones(len(p), dtype=bool)
@@ -114,7 +117,7 @@ def find_parts(points, viewpoint=None, min_wall=0.04, min_object=40):
     rest = np.flatnonzero(left)
     if len(rest) >= min_object:
         labels = np.asarray(o3d.geometry.PointCloud(o3d.utility.Vector3dVector(p[rest]))
-                            .cluster_dbscan(eps=2.5 * CELL, min_points=4))
+                            .cluster_dbscan(eps=2.5 * cell, min_points=4))
         groups = [rest[labels == label] for label in range(labels.max() + 1)]
         groups = sorted((g for g in groups if len(g) >= min_object), key=len, reverse=True)
         counts = {}
