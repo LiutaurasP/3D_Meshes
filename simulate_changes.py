@@ -79,6 +79,8 @@ class SurveySettings:
     hole_size: float = 2.0  # metres
     rotation: float = 3.0  # degrees, B starts turned by about this much (so Align has work to do)
     shift: float = 0.3  # metres
+    max_move: float = 1.0  # metres: no point of B starts further off than this (a big scan turned by 3° would
+    #                        be off by metres at its ends, unlike two surveys of the same place)
     drift: float = 0.0  # metres: slow wobble of the position along the scan (navigation drift)
 
 
@@ -688,14 +690,17 @@ def _misalignment(points, survey, rng):
 
     if survey.rotation <= 0 and survey.shift <= 0:
         return np.eye(4)
-    angles = np.array([0.2, 0.2, 1.0]) * survey.rotation * rng.uniform(0.5, 1.0, 3) * rng.choice([-1, 1], 3)
+    center = (points.min(axis=0) + points.max(axis=0)) / 2
+    reach = float(np.max(np.linalg.norm(points - center, axis=1))) if len(points) else 1.0
+    limit = max(survey.max_move, 0.0)
+    turn = min(survey.rotation, np.degrees(0.6 * limit / max(reach, 1e-6)))  # the turn uses up to 60 % of it
+    angles = np.array([0.2, 0.2, 1.0]) * turn * rng.uniform(0.5, 1.0, 3) * rng.choice([-1, 1], 3)
     rotation = Rotation.from_euler("xyz", angles, degrees=True).as_matrix()
     direction = rng.normal(size=3) * [1.0, 1.0, 0.3]
     direction /= max(np.linalg.norm(direction), 1e-9)
-    center = (points.min(axis=0) + points.max(axis=0)) / 2
     matrix = np.eye(4)
     matrix[:3, :3] = rotation
-    matrix[:3, 3] = center - rotation @ center + direction * survey.shift * rng.uniform(0.5, 1.0)
+    matrix[:3, 3] = center - rotation @ center + direction * min(survey.shift, 0.4 * limit) * rng.uniform(0.5, 1.0)
     return matrix
 
 

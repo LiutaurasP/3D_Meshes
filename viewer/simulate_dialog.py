@@ -185,12 +185,15 @@ class SimulateDialog(QDialog):
                                  "B starts turned by about this much, so Align has work to do")
         self.shift = form.row("Moved by", spin(0.0, 50.0, 0.3, 0.1, decimals=2, suffix=" m"),
                               "B starts moved by about this much")
+        self.max_move = form.row("At most", spin(0.0, 100.0, 1.0, 0.1, decimals=1, suffix=" m off"),
+                                 "No point of scan B starts further off than this: on a big scan a small turn "
+                                 "moves the far ends by metres, unlike two surveys of the same place")
         self.drift = form.row("Position drift", spin(0.0, 50.0, 0.0, 0.5, decimals=1, suffix=" cm"),
                               "A slow wobble of B's position along the scan, like navigation drift. "
                               "Alignment can't remove it")
         card.add(form)
         for widget in (self.noise, self.keep, self.strays, self.cut_end, self.holes, self.hole_size,
-                       self.rotation, self.shift, self.drift):
+                       self.rotation, self.shift, self.max_move, self.drift):
             widget.valueChanged.connect(self._edited)
         for box in (self.resurvey, self.noise_auto, self.stripes):
             box.toggled.connect(self._edited)
@@ -260,6 +263,7 @@ class SimulateDialog(QDialog):
             self.hole_size.setValue(survey.hole_size)
             self.rotation.setValue(survey.rotation)
             self.shift.setValue(survey.shift)
+            self.max_move.setValue(survey.max_move)
             self.drift.setValue(survey.drift * 100)
         finally:
             self._loading = False
@@ -275,7 +279,8 @@ class SimulateDialog(QDialog):
             resurvey=self.resurvey.isChecked(), noise=None if self.noise_auto.isChecked() else self.noise.value() / 100,
             keep=self.keep.value() / 100, stripes=self.stripes.isChecked(), strays=self.strays.value() / 100,
             cut_end=self.cut_end.value() / 100, holes=self.holes.value(), hole_size=self.hole_size.value(),
-            rotation=self.rotation.value(), shift=self.shift.value(), drift=self.drift.value() / 100)
+            rotation=self.rotation.value(), shift=self.shift.value(), max_move=self.max_move.value(),
+            drift=self.drift.value() / 100)
         return SimSettings(kinds, survey, self.strength.value(), self.seed.value(), self.gap.value(),
                            self.preset.currentData())
 
