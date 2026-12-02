@@ -433,8 +433,8 @@ class LargeScanMixin:
         if not paths or not all(Path(p).exists() for p in paths.values()):
             self.sidebar.show_large(None, None, [])
             if paths:
-                self.notify("Full detail not available", "The original scan files are not where they were. "
-                            "The overview in the project still works.", "info", seconds=8)
+                self.notify("Full detail not available", "Original scan files not found · the overview still works",
+                            "info", seconds=8)
             return
         options = {name: ImportOptions.from_json(values) for name, values in state.get("options", {}).items()}
         inspections = self.inspections

@@ -43,8 +43,7 @@ class SimulateMixin:
             self.notify("Not for a scan series", "Open one scan or two scans first", "warning")
             return False
         if self.inspections.large is not None:
-            self.notify("Not for scans opened as an overview",
-                        "Import the scan with every point, or thinned, to make a scan B from it", "warning", seconds=8)
+            self.notify("Not for overview scans", "Import with every point or thinned", "warning", seconds=8)
             return False
         return True
 
@@ -108,8 +107,7 @@ class SimulateMixin:
         if options is None:
             return False
         if options["Scan A"] is not None and options["Scan A"].mode == "overview":
-            self.notify("Not as an overview", "Scan B needs every point or a thinned scan: choose one of those "
-                        "in the Size card", "warning", seconds=8)
+            self.notify("Not as an overview", "Choose every point or thinned in the Size card", "warning", seconds=8)
             return False
         if settings is None:
             if self.show_simulate_dialog:
