@@ -417,8 +417,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, SimulateMixin, QMainWindow):
         elif len(scans) > 2:
             self.open_series_files(scans)  # three or more: a scan series, oldest first
         elif scans:
-            self.notify("Drop two or more scan files", "Two: scan A (earlier) and scan B (later). "
-                        "More: a scan series of the same place", "warning")
+            self.notify("Drop two or more scan files", "Two: before and after · more: a scan series", "warning")
         event.acceptProposedAction()
 
     # Click tools: cross section and measuring
@@ -597,8 +596,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, SimulateMixin, QMainWindow):
             self.notify("Nothing to remove", "No points of the shown scans were selected", "warning")
             return 0
         if any(keep.sum() < 10 for keep in keeps.values()):
-            self.notify("That would remove almost everything", "At least a few points of each scan must stay",
-                        "warning")
+            self.notify("That would remove almost everything", "Some points of each scan must stay", "warning")
             return 0
         removed = {}
         for name, keep in keeps.items():
@@ -792,7 +790,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, SimulateMixin, QMainWindow):
         from viewer.heightmap import HeightMapWindow
 
         if self.align_steps is None:
-            self.notify("Scan B is not aligned", "The map would mostly show the misalignment. Align first.", "warning")
+            self.notify("Scan B is not aligned", "Align first, or the map shows the misalignment", "warning")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             grid, extent, cell = self.height_map_data()
@@ -830,7 +828,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, SimulateMixin, QMainWindow):
     def set_swipe(self, enabled):
         self.scene.set_swipe(enabled, 0.5)
         if enabled:
-            self.notify("Before / after", "Drag the white divider: scan A on the left, scan B on the right")
+            self.notify("Before / after", "Drag the divider: scan A left, scan B right")
 
     # Saved views
 
@@ -1329,8 +1327,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, SimulateMixin, QMainWindow):
         self._update_status()
         self._series_analysis_changed()
         self.statusBar().showMessage("Alignment failed", 5000)
-        self.notify("Could not align the scans", "Check that both show the same place and use the same units",
-                    "error", seconds=8)
+        self.notify("Could not align the scans", "Same place and same units?", "error", seconds=8)
 
     def _stable_parts(self):
         """Both scans without their changed points (and a margin around them), for aligning on what did
@@ -1450,8 +1447,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, SimulateMixin, QMainWindow):
         self._show_change_result(result)
         count = len(result.areas)
         if result.share_changed > SUSPICIOUS_SHARE:
-            self.notify(f"{result.share_changed:.0%} of the points differ: check the alignment",
-                        "Scans that are not lined up show changes almost everywhere", "warning", seconds=8)
+            self.notify(f"{result.share_changed:.0%} of the points differ", "Check the alignment first", "warning",
+                        seconds=8)
         else:
             self.notify(f"{count} changed area{'s' if count != 1 else ''} found" if count else "No changes found",
                         f"threshold {result.threshold * 100:.1f} cm · {seconds:.1f} s", "success" if count else "info")
@@ -2040,8 +2037,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, SimulateMixin, QMainWindow):
     def _may_save(self, path):
         if data_folder.folder() is None or data_folder.inside(path) or not self.confidential_open():
             return True
-        self.notify("Not saved: that is outside the data folder",
-                    "Scans from the data folder are open, so files are only saved inside it", "error", seconds=8)
+        self.notify("Not saved: outside the data folder", "With data folder scans open, save inside it", "error",
+                    seconds=8)
         return False
 
     def update_data_badge(self):

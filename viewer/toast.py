@@ -10,6 +10,8 @@ KIND_COLORS = {"info": ACCENT, "success": SUCCESS, "warning": WARNING, "error": 
 MARGIN = 16  # space kept free between the card and the 3D view's edges
 BOTTOM = 24  # above the status bar
 MAX_WIDTH = 640  # longer messages wrap onto more lines
+MAX_TITLE = 70  # longer titles and details (file names, errors) are cut with "…"
+MAX_DETAIL = 140
 MIN_VIEW = 260  # a narrower 3D view is too small to hold a message
 
 
@@ -40,6 +42,7 @@ class Toast(QWidget):
         parent.installEventFilter(self)  # follow the window when it moves or changes size
 
     def show_message(self, text, detail="", kind="info", seconds=3.5):
+        text, detail = shorten(str(text), MAX_TITLE), shorten(str(detail or ""), MAX_DETAIL)
         color = KIND_COLORS.get(kind, ACCENT)
         detail_html = f"<br><span style='color:{TEXT_DIM}'>{detail}</span>" if detail else ""
         self.body.setText(f"<span style='color:{TEXT}; font-weight:600'>{text}</span>{detail_html}")
@@ -115,3 +118,13 @@ class Toast(QWidget):
         self.fade.finished.disconnect(self._hide_once)
         if self.windowOpacity() == 0.0:
             self.hide()
+
+
+def shorten(text, limit):
+    """Plain text cut after a whole word with "…" when it is longer than limit (rich text stays as it is)."""
+    if len(text) <= limit or "<" in text:
+        return text
+    cut = text[:limit - 1]
+    if " " in cut[limit // 2:]:
+        cut = cut[:cut.rindex(" ")]
+    return cut.rstrip(" ·,.:;") + "…"
