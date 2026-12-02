@@ -1864,6 +1864,12 @@ def simulate_checks():
     total = len(window.simulation().changes)
     found = next((int(part.split(" of ")[0].split()[-1]) for part in summary.split("Planted changes: found")[1:]), -1)
     check("the summary says how many planted changes were found", found >= total - 1)
+    from viewer.report import collect
+
+    simulated = collect(window).get("simulation") or {}
+    check("the report says scan B is simulated and how much was found",
+          "simulated from scan A" in simulated.get("text", "") and "found" in (simulated.get("score") or ""))
+    check("...and the PDF is written", window.export_report(str(Path(tempfile.mkdtemp()) / "simulated.pdf")) >= 1)
     planted = window.simulation().changes
     old = window.inspections
     while window.history.stack.undoText() != "Generate Scan B" and window.history.stack.canUndo():

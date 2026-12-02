@@ -196,6 +196,27 @@ CHAPTERS = [
          "Recognise moved objects. Try it on Quay toe – displaced blocks.") + "</p>",
      False),
 
+    ("Generate Scan B: test on one scan", P +
+     "Only have one scan of a place? <b>Generate Scan B</b> (Scene card, or the File menu) makes the later "
+     "scan from it: the same surface surveyed again, with new points and new noise, and with changes planted "
+     "into it that are known exactly. After <b>Align</b> and <b>Detect changes</b> the summary says how many "
+     "of them were found.</p>" + keys_table([
+         ("<b>Changes</b>", "scour, sediment, dropped objects, missing and moved objects, wall dents and "
+                            "bulges, marine growth, debris; each with a count, size and depth"),
+         ("<b>Where</b>", "where they belong: scour and sediment on the seabed, dents on walls, objects on "
+                          "clear seabed. <i>Show what was found in scan A</i> colours seabed, walls and objects"),
+         ("<b>Survey differences</b>", "B is turned and moved a little, has fewer points, stray echoes and "
+                                       "may stop earlier at one end. None of this is a change: what is found "
+                                       "there counts as a false alarm"),
+         ("<b>Variation</b>", "the same number always gives the same scan B"),
+         ("<b>Test on many versions</b>", "many random scans B in a row, scored together: only counts and "
+                                          "shares, no positions"),
+     ]) + '<p style="margin:8px 0 0 0;">' + dim(
+         "Changes smaller than about 3.5 times the noise of both scans can't be told from noise; the dialog "
+         "says where that limit is for the scan. Scan B made from a confidential scan is confidential too. "
+         "File > Open One Scan and Generate Scan B opens a single file for this.") + "</p>",
+     False),
+
     ("Huge scans", P +
      "Subdron's scans can have 100 million points and more, too many to keep in memory or to compare in "
      "one go. Big files open as an <b>overview</b>: one averaged point per few centimetres, for the whole "

@@ -43,10 +43,18 @@ Moved objects (displaced.py): a block or rock that moved is recognised as one ob
 of a hole plus a bump, with how far and which way it moved and how much it turned. Try
 "Quay toe – displaced blocks".
 
+Generate Scan B (simulate_changes.py): when there is only one scan of a place, the app makes
+the later scan from it, the same surface surveyed again with new points and new noise, with
+changes planted where they belong (scour, sediment, dropped, missing and moved objects, wall
+dents and bulges, growth, debris). After Align and Detect Changes the summary says how many of
+the planted changes were found; "Test on many versions" scores many random scans B at once.
+Scene card > Generate Scan B, or File > Open One Scan and Generate Scan B.
+
 Command line (no window), for many scans at once:
     python sonar_cli.py compare before.laz after.laz --out results --report --csv --geojson
     python sonar_cli.py series scans_folder --out results
     python sonar_cli.py compare a.laz b.laz --overview --full-detail --report   # huge scans
+    python sonar_cli.py simulate scan.laz --preset harbour --runs 20   # planted changes, how many found
 Reads every format the app reads (LAS/LAZ, E57, PLY, PCD, XYZ/CSV, GeoTIFF, ...),
 aligns, detects changes, measures volumes and writes reports, tables and the
 aligned scan. series compares every scan with the first and with the one

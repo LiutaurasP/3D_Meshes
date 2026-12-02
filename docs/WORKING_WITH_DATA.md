@@ -106,6 +106,12 @@ With a data folder set:
 - save windows start inside the data folder
 - while its scans are open, projects, reports, exports, maps and screenshots can only be saved inside it
 
+Subdron sent single scans, without a later scan of the same place. **File > Open One Scan and
+Generate Scan B** makes the later scan from one of them, with planted changes, and Detect Changes
+then says how many it found. A scan B made from their scan is their data too: it stays in the
+data account like the scan itself. The results you pass on are only the counts ("found 7 of 9",
+the table from **Test on many versions**), never pictures or positions.
+
 Still in your hands: **Edit > Copy View as Image** puts the view on the clipboard, and the operating
 system's own screenshots are saved where it likes. Keep both inside the data account.
 If you share the computer's memory with a second logged-in account, log out of that one before
