@@ -1,12 +1,16 @@
 """Small notifications that fade in at the bottom of the window and disappear by themselves."""
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRectF, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from viewer.style import ACCENT, CARD, CARD_RADIUS, DANGER, SIZE_BODY, SMOOTHING, SUCCESS, TEXT, TEXT_DIM, WARNING
 
 KIND_COLORS = {"info": ACCENT, "success": SUCCESS, "warning": WARNING, "error": DANGER}
+MARGIN = 16  # space kept free between the card and the 3D view's edges
+BOTTOM = 24  # above the status bar
+MAX_WIDTH = 640  # longer messages wrap onto more lines
+MIN_VIEW = 260  # a narrower 3D view is too small to hold a message
 
 
 class Toast(QWidget):
@@ -33,6 +37,7 @@ class Toast(QWidget):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._fade_out)
+        parent.installEventFilter(self)  # follow the window when it moves or changes size
 
     def show_message(self, text, detail="", kind="info", seconds=3.5):
         color = KIND_COLORS.get(kind, ACCENT)
@@ -40,7 +45,6 @@ class Toast(QWidget):
         self.body.setText(f"<span style='color:{TEXT}; font-weight:600'>{text}</span>{detail_html}")
         self.body.setStyleSheet(f"background: transparent; padding: 11px 18px; font-size: {SIZE_BODY}px;")
         self.color = QColor(color)
-        self.adjustSize()
         self._place()
         self.fade.stop()
         self.setWindowOpacity(0.0)
@@ -64,13 +68,40 @@ class Toast(QWidget):
         painter.setBrush(QColor(CARD))
         painter.drawPath(squircle(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), CARD_RADIUS, SMOOTHING))
 
+    def eventFilter(self, obj, event):
+        if obj is self.owner and event.type() in (QEvent.Move, QEvent.Resize) and self.isVisible():
+            QTimer.singleShot(0, self._place)  # once the 3D view has its new size
+        return False
+
     def _place(self):
-        """Bottom centre of the 3D view, just above the status bar."""
+        """Bottom centre of the 3D view, just above the status bar, always inside the view.
+
+        A long message wraps onto more lines instead of growing wider than the view, and the card
+        never reaches past the view's edges (or the screen's), however small the window or the
+        display setting is.
+        """
         view = self.owner.centralWidget()
-        corner = view.mapToGlobal(QPoint(0, 0))
-        x = corner.x() + (view.width() - self.width()) // 2
-        y = corner.y() + view.height() - self.height() - 24
-        self.move(x, y)
+        if view.width() < MIN_VIEW:  # the panels leave hardly any 3D view: use the whole window
+            view = self.owner
+        area = QRect(view.mapToGlobal(QPoint(0, 0)), view.size())
+        screen = view.screen()
+        if screen is not None:
+            visible = area.intersected(screen.availableGeometry())
+            if not visible.isEmpty():
+                area = visible
+        area = area.adjusted(MARGIN, MARGIN, -MARGIN, -BOTTOM)
+        max_width = max(1, min(area.width(), MAX_WIDTH))
+        self.body.setWordWrap(False)
+        width = min(self.body.sizeHint().width(), max_width)
+        self.body.setWordWrap(True)
+        height = self.body.heightForWidth(width)
+        if height <= 0:
+            height = self.body.sizeHint().height()
+        height = max(1, min(height, area.height()))
+        self.setFixedSize(width, height)
+        x = area.left() + (area.width() - width) // 2
+        y = area.bottom() + 1 - height
+        self.move(max(area.left(), x), max(area.top(), y))
 
     def _fade_out(self):
         self.fade.stop()
