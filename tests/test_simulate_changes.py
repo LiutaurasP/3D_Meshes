@@ -65,6 +65,32 @@ def test_the_same_seed_gives_the_same_scan(wall):
     assert not np.array_equal(first.points_b[:100], other.points_b[:100])
 
 
+def test_reading_the_scan_again_gives_the_same_scan_b():
+    points = scan_a("quay_toe_blocks", 60_000)
+    first = simulate(points, PRESETS["harbour"]())
+    for _ in range(3):  # the part finder's plane search must not depend on threads
+        assert np.array_equal(simulate(points, PRESETS["harbour"]()).points_b, first.points_b)
+
+
+def test_nothing_is_planted_where_b_has_no_coverage(toe):
+    points, site = toe
+    for seed in (1, 2, 3):
+        settings = replace(PRESETS["harbour"](), seed=seed)
+        settings.survey = replace(settings.survey, cut_end=0.2, holes=2, hole_size=4.0)
+        sim = simulate(points, settings, site=site)
+        b_in_gaps = 0
+        for gap in sim.gaps:
+            if "cut" in gap:
+                for change in sim.changes:
+                    low, high = change["low"][gap["cut"]], change["high"][gap["cut"]]
+                    assert (low > gap["at"]) if gap["keep"] == "above" else (high < gap["at"])
+        unmoved = (sim.points_b - sim.pose[:3, 3]) @ np.linalg.inv(sim.pose[:3, :3]).T
+        for gap in sim.gaps:
+            if "hole" in gap:
+                b_in_gaps += int((np.linalg.norm(unmoved[:, :2] - gap["hole"], axis=1) < gap["radius"] - 0.05).sum())
+        assert b_in_gaps == 0  # not even stray echoes
+
+
 def test_settings_survive_json():
     settings = PRESETS["small"]()
     settings.kinds["moved"].extra = 12.0
@@ -138,7 +164,7 @@ def test_signs_and_volumes(wall):
     # A bowl of 3 m x ~2 m, 0.4 m deep with tapered sides: well under the box volume, well over nothing
     assert 0.2 < scour["volume_removed"] < 3 * 2 * 0.4 and scour["volume_added"] == 0
     dropped = simulate(points, only("dropped", 1, (2.0, 2.0)), site=site).changes[0]
-    assert dropped["change"] == "added" and dropped["volume_added"] > 0.1
+    assert dropped["change"] == "added" and dropped["volume_added"] > 0.01  # a thin pipe holds little
 
 
 def test_strength_scales_the_depths(wall):
@@ -193,7 +219,7 @@ def test_scoring_counts_misses_and_extras():
                {"name": "Scour 2", "kind": "scour", "change": "removed", "peak": -0.05, "volume_added": 0.0,
                 "volume_removed": 0.1, "low": [10, 0, -1], "high": [11, 1, 0]}]
     areas = [Area([0.5, 0.5, -0.4], [1.5, 1.5, 0], -0.28), Area([20, 20, 0], [21, 21, 1], 0.5)]
-    score = score_simulation(areas, changes, gaps=[{"cut": 0, "at": 20.5}])
+    score = score_simulation(areas, changes, gaps=[{"cut": 0, "at": 20.5, "keep": "below"}])
     assert (score.found, score.total, score.missed) == (1, 2, ["Scour 2"])
     assert score.extra == 1 and score.extra_at_edge == 1
     assert score.by_kind == {"scour": [1, 2]} and score.by_size == {"large": [1, 1], "small": [0, 1]}

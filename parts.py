@@ -95,8 +95,7 @@ def find_parts(points, viewpoint=None, min_wall=0.04, min_object=40, cell=CELL):
         candidates = np.flatnonzero(sideways & left)
         if len(candidates) < min_wall * len(p):
             break
-        sub = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(p[candidates]))
-        plane, inliers = sub.segment_plane(distance_threshold=0.25, ransac_n=3, num_iterations=400)
+        plane, inliers = fit_plane(p[candidates], threshold=0.25, iterations=400)
         if abs(plane[2]) > 0.4 or len(inliers) < min_wall * len(p):
             break
         members = candidates[np.asarray(inliers)]
@@ -128,6 +127,36 @@ def find_parts(points, viewpoint=None, min_wall=0.04, min_object=40, cell=CELL):
             part.name = f"{base} {counts[base]}"
             parts.append(part)
     return parts
+
+
+def fit_plane(points, threshold, iterations=400, seed=0):
+    """The plane with the most points within threshold of it (RANSAC): (a, b, c, d) with
+    a x + b y + c z + d = 0 and a unit normal, and the indices of those points.
+
+    Seeded and single threaded, so the same points always give the same plane (Open3D's
+    segment_plane runs on several threads and can pick a different plane each time)."""
+    points = np.asarray(points, dtype=float)
+    rng = np.random.default_rng(seed)
+    if len(points) < 3:
+        return np.array([0.0, 0.0, 1.0, 0.0]), np.zeros(0, dtype=int)
+    sample = points if len(points) <= 20_000 else points[rng.choice(len(points), 20_000, replace=False)]
+    best, best_count = None, -1
+    for start in range(0, iterations, 100):
+        picks = rng.integers(0, len(sample), (min(100, iterations - start), 3))
+        a, b, c = sample[picks[:, 0]], sample[picks[:, 1]], sample[picks[:, 2]]
+        normals = np.cross(b - a, c - a)
+        length = np.linalg.norm(normals, axis=1)
+        good = length > 1e-9
+        normals, a = normals[good] / length[good, None], a[good]
+        offsets = -np.einsum("ij,ij->i", normals, a)
+        counts = (np.abs(sample @ normals.T + offsets) <= threshold).sum(axis=0)
+        if len(counts) and counts.max() > best_count:
+            i = int(np.argmax(counts))
+            best, best_count = np.append(normals[i], offsets[i]), int(counts[i])
+    if best is None:
+        return np.array([0.0, 0.0, 1.0, 0.0]), np.zeros(0, dtype=int)
+    inliers = np.flatnonzero(np.abs(points @ best[:3] + best[3]) <= threshold)
+    return best, inliers
 
 
 def _coverage(points, plane, cell=0.5):

@@ -462,6 +462,7 @@ def simulate(points_a, settings=None, site=None, on_progress=None):
     survey = settings.survey
     noise_b = survey.noise if survey.noise is not None else site.noise
 
+    gaps = _plan_gaps(site, survey, np.random.default_rng([settings.seed, 4]))
     progress(0.35, "Surveying the same surface again")
     scan = _resurvey(site, survey, noise_b, np.random.default_rng([settings.seed, 1]))
 
@@ -478,7 +479,7 @@ def simulate(points_a, settings=None, site=None, on_progress=None):
         rng = np.random.default_rng([settings.seed, 10 + list(KINDS).index(key)])
         done = 0
         for number in range(int(kind.count)):
-            context = _Context(site, scan, planted, settings, kind, noise_b, rng, truth_a)
+            context = _Context(site, scan, planted, settings, kind, noise_b, rng, truth_a, gaps)
             result = planters[key](context)
             if isinstance(result, str):
                 skipped.append(f"{KINDS[key]['label']}: {result}")
@@ -489,7 +490,7 @@ def simulate(points_a, settings=None, site=None, on_progress=None):
             skipped.append(f"{KINDS[key]['label']}: only room for {done} of {int(kind.count)}")
 
     progress(0.85, "Survey differences: density, strays, coverage, position")
-    gaps = _survey_differences(site, scan, survey, noise_b, np.random.default_rng([settings.seed, 2]))
+    _survey_differences(site, scan, survey, noise_b, np.random.default_rng([settings.seed, 2]), gaps)
     truth_b = scan.change >= 0
     pose = _misalignment(scan.points, survey, np.random.default_rng([settings.seed, 3]))
     moved = scan.points @ pose[:3, :3].T + pose[:3, 3]
@@ -508,6 +509,7 @@ class _Context:
     noise: float
     rng: np.random.Generator
     truth_a: np.ndarray
+    gaps: list = field(default_factory=list)
 
     def size(self):
         """A size from the range, kept between what the point spacing can show and what fits
@@ -526,7 +528,12 @@ class _Context:
         return float(self.rng.uniform(low, high)) * self.settings.strength
 
     def free(self, center, radius):
-        """Far enough from every change planted before."""
+        """Far enough from every change planted before, and where scan B will have coverage."""
+        class Box:
+            low = np.asarray(center) - radius
+            high = np.asarray(center) + radius
+        if edge_of_coverage(Box, self.gaps, margin=0.5):
+            return False
         for other in self.planted:
             if np.linalg.norm((center - other.center)[:2]) < radius + other.radius + self.settings.gap:
                 return False
@@ -562,6 +569,16 @@ class _Context:
     def min_size(self):
         return 6 * self.site.spacing
 
+    def clear_ground(self, center, radius, ignore_part=None):
+        """Only seabed under this spot in scan A: no wall or object an object would be put into."""
+        near = np.asarray(self.site.tree_xy.query_ball_point(np.asarray(center)[:2], radius + 0.3), dtype=int)
+        if ignore_part is not None and len(near):
+            near = near[self.site.part[near] != ignore_part]
+        if not len(near):
+            return False
+        solid = (self.site.labels[near] == WALL) | (self.site.labels[near] == OBJECT)
+        return float(solid.mean()) < 0.02
+
 
 # B as a second survey of the same surface
 
@@ -584,9 +601,26 @@ def _resurvey(site, survey, noise, rng):
     return _Scan(noisy, np.arange(len(points)))
 
 
-def _survey_differences(site, scan, survey, noise, rng):
-    """Thin, stripe, cut and wobble scan B. Returns where B's coverage ends (see edge_of_coverage)."""
+def _plan_gaps(site, survey, rng):
+    """Where scan B's coverage will end (a cut end, gaps), decided before planting so nothing is
+    planted where B won't see it."""
     gaps = []
+    low, high = site.low, site.high
+    axis = int(np.argmax((high - low)[:2]))
+    if survey.cut_end > 0:
+        length = high[axis] - low[axis]
+        if rng.random() < 0.5:
+            gaps.append({"cut": axis, "at": float(low[axis] + survey.cut_end * length), "keep": "above"})
+        else:
+            gaps.append({"cut": axis, "at": float(high[axis] - survey.cut_end * length), "keep": "below"})
+    for _ in range(int(survey.holes)):
+        center = site.points[rng.integers(len(site.points))]
+        gaps.append({"hole": [float(center[0]), float(center[1])], "radius": survey.hole_size / 2})
+    return gaps
+
+
+def _survey_differences(site, scan, survey, noise, rng, gaps):
+    """Thin, stripe, cut and wobble scan B."""
     n = len(scan.points)
     keep = np.ones(n, dtype=bool)
     if survey.keep < 1.0:
@@ -597,19 +631,12 @@ def _survey_differences(site, scan, survey, noise, rng):
         keep &= rng.random(n) < 0.45 + 0.55 * np.cos(np.pi * phase) ** 2
     low, high = site.low, site.high
     axis = int(np.argmax((high - low)[:2]))
-    if survey.cut_end > 0:
-        length = high[axis] - low[axis]
-        if rng.random() < 0.5:
-            value = low[axis] + survey.cut_end * length
-            keep &= scan.points[:, axis] > value
+    for gap in gaps:
+        if "cut" in gap:
+            along = scan.points[:, gap["cut"]]
+            keep &= along > gap["at"] if gap["keep"] == "above" else along < gap["at"]
         else:
-            value = high[axis] - survey.cut_end * length
-            keep &= scan.points[:, axis] < value
-        gaps.append({"cut": axis, "at": float(value)})
-    for _ in range(int(survey.holes)):
-        center = site.points[rng.integers(len(site.points))]
-        keep &= np.linalg.norm(scan.points[:, :2] - center[:2], axis=1) > survey.hole_size / 2
-        gaps.append({"hole": [float(center[0]), float(center[1])], "radius": survey.hole_size / 2})
+            keep &= np.linalg.norm(scan.points[:, :2] - np.asarray(gap["hole"]), axis=1) > gap["radius"]
     scan.keep(keep)
     if survey.drift > 0:
         along = scan.points[:, axis]
@@ -622,10 +649,17 @@ def _survey_differences(site, scan, survey, noise, rng):
     count = int(round(survey.strays * len(scan.points)))
     if count:
         strays = rng.uniform(low, high, (count, 3))
+        inside = np.ones(count, dtype=bool)  # no echoes where B's survey didn't go
+        for gap in gaps:
+            if "cut" in gap:
+                inside &= strays[:, gap["cut"]] > gap["at"] if gap["keep"] == "above" else strays[:, gap["cut"]] < gap["at"]
+            else:
+                inside &= np.linalg.norm(strays[:, :2] - np.asarray(gap["hole"]), axis=1) > gap["radius"]
+        strays = strays[inside]
+        count = len(strays)
         scan.points = np.vstack([scan.points, strays])
         scan.source = np.concatenate([scan.source, np.full(count, -1)])
         scan.change = np.concatenate([scan.change, np.full(count, -1, dtype=np.int32)])
-    return gaps
 
 
 def edge_of_coverage(area, gaps, margin=1.0):
@@ -633,7 +667,12 @@ def edge_of_coverage(area, gaps, margin=1.0):
     low, high = np.asarray(area.low), np.asarray(area.high)
     for gap in gaps or []:
         if "cut" in gap:
-            if low[gap["cut"]] - margin <= gap["at"] <= high[gap["cut"]] + margin:
+            axis, at = gap["cut"], gap["at"]
+            if gap.get("keep") == "above" and low[axis] <= at + margin:
+                return True
+            if gap.get("keep") == "below" and high[axis] >= at - margin:
+                return True
+            if "keep" not in gap and low[axis] - margin <= at <= high[axis] + margin:
                 return True
         else:
             nearest = np.clip(gap["hole"], low[:2], high[:2])
@@ -1104,6 +1143,19 @@ def _object_points(ctx, kind, dims, center, yaw, buried, ground, number):
     return world[visible], world, volume * (1 - buried)
 
 
+def _envelope_volume(points, height, cell):
+    """m³ between the ground and the top of an object as seen from above (what a sonar can measure:
+    under a lying pipe the space below its sides counts too)."""
+    if len(points) < 3:
+        return 0.0
+    above = points[:, 2] - height(points[:, :2])
+    keys = np.floor(points[:, :2] / cell).astype(np.int64)
+    _, inverse = np.unique(keys, axis=0, return_inverse=True)
+    tops = np.zeros(inverse.max() + 1)
+    np.maximum.at(tops, inverse.ravel(), np.maximum(above, 0.0))
+    return float(tops.sum() * cell ** 2)
+
+
 def _plant_dropped(ctx):
     site, rng = ctx.site, ctx.rng
     for index in ctx.candidates(SEABED, 150):
@@ -1114,7 +1166,8 @@ def _plant_dropped(ctx):
         dims = _shape_dims(shape, size, rng)
         center = site.points[index]
         reach = np.hypot(dims[0], dims[1]) / 2
-        if not ctx.free(center, reach) or not ctx.covered_xy(center, reach * 1.2, 0.8):
+        if not ctx.free(center, reach) or not ctx.covered_xy(center, reach * 1.2, 0.8) \
+                or not ctx.clear_ground(center, reach):
             continue
         around = _seabed_around(ctx, center, reach * 1.6)
         ground = _ground_plane(around, center, reach)
@@ -1123,10 +1176,11 @@ def _plant_dropped(ctx):
         buried = rng.uniform(0, max(ctx.kind.extra, 0.0) / 100.0)
         yaw = rng.uniform(0, 2 * np.pi)
         number = len(ctx.planted)
-        shown, whole, volume = _object_points(ctx, shape, dims, center, yaw, buried, ground, number)
+        shown, whole, _ = _object_points(ctx, shape, dims, center, yaw, buried, ground, number)
         if len(shown) < 12:
             continue
         under_a = _hide_under(ctx, whole)
+        volume = _envelope_volume(whole, ground[0], max(2 * site.spacing, 0.03))
         ctx.scan.add(shown, number)
         ctx.truth_a[under_a] = True
         height = float(shown[:, 2].max() - ground[0](center[:2])[0])
@@ -1152,8 +1206,8 @@ def _free_standing(ctx):
         if part.kind != "object":
             continue
         horizontal = float(max(part.size[:2]))
-        if not low <= horizontal <= high or part.size[2] > 2.5 * max(horizontal, 1.0):
-            continue
+        if not low <= horizontal <= high or part.size[2] > min(1.5 * max(horizontal, 1.0), 4.0):
+            continue  # piles, columns and the like stay where they are
         members = np.flatnonzero(site.part == number)
         if len(members) < 20:
             continue
@@ -1187,7 +1241,7 @@ def _fill_footprint(ctx, members_points, number):
     xy = rng.uniform(low, high, (n, 2))
     xy = xy[hull.find_simplex(xy) >= 0]
     fill = np.column_stack([xy, ground[0](xy)]) + rng.normal(0.0, ctx.noise, (len(xy), 3)) / np.sqrt(3)
-    return fill
+    return fill, ground[0]
 
 
 def _plant_missing(ctx):
@@ -1197,15 +1251,16 @@ def _plant_missing(ctx):
         return "no free-standing objects of that size found on the seabed"
     number_part, members = objects[0]
     part = site.parts[number_part]
-    fill = _fill_footprint(ctx, site.points[members], len(ctx.planted))
-    if fill is None:
+    filled = _fill_footprint(ctx, site.points[members], len(ctx.planted))
+    if filled is None:
         return "the seabed around the object is too uneven"
+    fill, ground = filled
     gone = (scan.source >= 0) & (site.part[np.maximum(scan.source, 0)] == number_part) & (scan.change < 0)
     scan.keep(~gone)
     number = len(ctx.planted)
     scan.add(fill, number)
     ctx.truth_a[members] = True
-    volume = float(np.prod(part.size) * 0.6)
+    volume = _envelope_volume(site.points[members], ground, max(2 * site.spacing, 0.03))
     planted = Planted("", "missing", "removed", part.name.lower(), -float(part.size[2]), volume_removed=volume,
                       area=float(part.size[0] * part.size[1]), low=part.low.copy(), high=part.high.copy(),
                       center=part.center.copy(), radius=float(max(part.size[:2]) / 2))
@@ -1236,15 +1291,17 @@ def _plant_moved(ctx):
                 continue
             free_of_others = all(np.linalg.norm(target - p.center[:2]) > reach + p.radius + ctx.settings.gap
                                  for p in ctx.planted)
-            if not free_of_others:
+            if not free_of_others or not ctx.free(target3, reach) \
+                    or not ctx.clear_ground(target3, reach, ignore_part=number_part):
                 continue
             around = _seabed_around(ctx, target3, reach * 1.6)
             ground = _ground_plane(around, target3, reach)
             if ground is None or len(around) < 15:
                 continue
-            fill = _fill_footprint(ctx, site.points[members], len(ctx.planted))
-            if fill is None:
+            filled = _fill_footprint(ctx, site.points[members], len(ctx.planted))
+            if filled is None:
                 break
+            fill, old_ground = filled
             turn = np.radians(rng.uniform(-1, 1) * max(ctx.kind.extra, 0.0))
             cos, sin = np.cos(turn), np.sin(turn)
             rotation = np.array([[cos, -sin, 0], [sin, cos, 0], [0, 0, 1.0]])
@@ -1267,8 +1324,9 @@ def _plant_moved(ctx):
             planted = Planted("", "moved", "moved", part.name.lower(), float(distance),
                               area=float(part.size[0] * part.size[1]), low=low, high=high,
                               center=(low + high) / 2, radius=float(np.linalg.norm((high - low)[:2]) / 2),
-                              moved_from=center.copy(), moved_to=np.array([*target, ground_here]))
-            planted.volume_added = planted.volume_removed = float(np.prod(part.size) * 0.6)
+                              moved_from=center.copy(), moved_to=moved.mean(axis=0))
+            planted.volume_added = planted.volume_removed = _envelope_volume(site.points[members], old_ground,
+                                                                             max(2 * site.spacing, 0.03))
             ctx.add(planted)
             return planted
     return "no room to move an object to"
@@ -1279,7 +1337,8 @@ def _plant_debris(ctx):
     for index in ctx.candidates(SEABED, 120):
         size = ctx.size()
         center = site.points[index]
-        if not ctx.free(center, size / 2) or not ctx.covered_xy(center, size / 2, 0.75):
+        if not ctx.free(center, size / 2) or not ctx.covered_xy(center, size / 2, 0.75) \
+                or not ctx.clear_ground(center, size / 2):
             continue
         around = _seabed_around(ctx, center, size / 2 + 1.0)
         ground = _ground_plane(around, center, size / 2)
@@ -1287,21 +1346,20 @@ def _plant_debris(ctx):
             continue
         number = len(ctx.planted)
         rocks = max(int(ctx.kind.extra or 8), 1)
-        added, corners, volume, under = [], [], 0.0, []
+        added, corners, under = [], [], []
         for _ in range(rocks):
             rock = max(ctx.amount(), 2 * site.spacing)
             spot = center[:2] + rng.normal(0, size / 4, 2)
             if np.linalg.norm(spot - center[:2]) > size / 2:
                 continue
             dims = _shape_dims("rock", rock, rng)
-            shown, whole, v = _object_points(ctx, "rock", dims, np.array([*spot, center[2]]), rng.uniform(0, 6.3),
+            shown, whole, _ = _object_points(ctx, "rock", dims, np.array([*spot, center[2]]), rng.uniform(0, 6.3),
                                              rng.uniform(0, 0.3), ground, number)
             if len(shown) < 4:
                 continue
             under.append(_hide_under(ctx, whole))
             added.append(shown)
             corners.append(whole)
-            volume += v
         if len(added) < 2:
             continue
         points = np.vstack(added)
@@ -1309,6 +1367,7 @@ def _plant_debris(ctx):
         for index_a in under:
             ctx.truth_a[index_a] = True
         whole = np.vstack(corners)
+        volume = _envelope_volume(whole, ground[0], max(2 * site.spacing, 0.03))
         planted = Planted("", "debris", "added", "seabed", float(points[:, 2].max() - ground[0](center[:2])[0]),
                           volume_added=volume, area=float(np.pi * (size / 2) ** 2), low=whole.min(axis=0),
                           high=whole.max(axis=0), center=center.copy(), radius=size / 2)

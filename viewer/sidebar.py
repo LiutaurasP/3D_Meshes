@@ -38,6 +38,7 @@ from viewer.widgets import (
 )
 
 FROM_FILES = "files"
+FROM_ONE_FILE = "one_file"  # only in the dropdown: one scan, scan B made from it (shown as FROM_FILES after)
 ICP_METHODS = (("Point to point", "point-to-point"), ("Point to plane", "point-to-plane"))
 PAGES = ("Settings", "Areas", "Guide", "History")
 SETTINGS_PAGE, AREAS_PAGE, GUIDE_PAGE, HISTORY_PAGE = range(4)
@@ -163,6 +164,7 @@ class Sidebar(QWidget):
             self.scene_picker.addItem(scene_label(scene), key)
         self.scene_picker.insertSeparator(self.scene_picker.count())
         self.scene_picker.addItem("Load two scans from files…", FROM_FILES)
+        self.scene_picker.addItem("Load one scan, simulate scan B…", FROM_ONE_FILE)
         self.scene_picker.setCurrentIndex(self.scene_picker.findData(data.scene))
         self._previous_scene = self.scene_picker.currentIndex()
         self.scene_picker.currentIndexChanged.connect(self._on_scene_picked)
@@ -173,6 +175,11 @@ class Sidebar(QWidget):
         self.scene_info.setWordWrap(True)
         self.scene_info.setTextFormat(Qt.RichText)
         card.add(self.scene_info)
+        self.generate_b_button = button(
+            "Generate Scan B…", tooltip="Make a later scan from scan A with planted changes, then see how "
+                                        "many of them Detect Changes finds")
+        self.generate_b_button.clicked.connect(lambda: self.callbacks["generate_b"]())
+        card.add(self.generate_b_button)
         card.add(divider())
 
         # The settings of the simulated scans: folded away until wanted
@@ -291,6 +298,14 @@ class Sidebar(QWidget):
 
     def _on_scene_picked(self, index):
         key = self.scene_picker.itemData(index)
+        if key == FROM_ONE_FILE:
+            loaded = self.callbacks["load_one"]()
+            self.scene_picker.blockSignals(True)
+            if loaded:
+                self._previous_scene = self.scene_picker.findData(FROM_FILES)
+            self.scene_picker.setCurrentIndex(self._previous_scene)
+            self.scene_picker.blockSignals(False)
+            return
         if key == FROM_FILES:
             if not self.callbacks["load_files"]():
                 # Cancelled: go back to what was selected before

@@ -128,22 +128,49 @@ class DataWorker(QThread):
     failed = Signal(str)
     progress = Signal(float, str)  # 0..1, what it is doing (huge scans: writing, reading, overview)
 
-    def __init__(self, data_settings=None, files=None, options=None):
+    def __init__(self, data_settings=None, files=None, options=None, simulate=None):
         super().__init__()
         self.data = data_settings
         self.files = files
         self.options = options  # ImportOptions (or a dict per scan) for files
+        self.simulate = simulate  # settings of a scan B made from scan A (simulate_changes.py), or None
 
     def run(self):
         try:
             if self.files:
-                self.done.emit(load_inspections(*self.files, options=self.options, on_progress=self.progress.emit,
-                                                should_stop=self.isInterruptionRequested))
+                inspections = load_inspections(*self.files, options=self.options, on_progress=self.progress.emit,
+                                               should_stop=self.isInterruptionRequested)
             else:
-                self.done.emit(build_inspections(self.data, self.progress.emit, self.isInterruptionRequested))
+                inspections = build_inspections(self.data, self.progress.emit, self.isInterruptionRequested)
+            if self.simulate is not None:
+                from viewer.pipeline import simulated_inspections
+
+                inspections = simulated_inspections(inspections, self.simulate, self.progress.emit)
+            self.done.emit(inspections)
         except Exception as error:  # shown to the user instead of crashing the thread
             if not getattr(self, "stopped", False):
                 self.failed.emit(str(error))
+
+
+class BenchmarkWorker(QThread):
+    """Many random scans B in a row, aligned and compared like in the app (simulate_changes.benchmark)."""
+
+    progress = Signal(float, str)
+    done = Signal(object)  # simulate_changes.Benchmark
+    failed = Signal(str)
+
+    def __init__(self, points, settings, runs, detect):
+        super().__init__()
+        self.points, self.settings, self.runs, self.detect = points, settings, runs, detect
+
+    def run(self):
+        from simulate_changes import benchmark
+
+        try:
+            self.done.emit(benchmark(self.points, self.settings, self.runs, self.detect,
+                                     on_progress=self.progress.emit, should_stop=self.isInterruptionRequested))
+        except Exception as error:  # shown to the user instead of crashing the thread
+            self.failed.emit(str(error))
 
 
 class LargeWorker(QThread):

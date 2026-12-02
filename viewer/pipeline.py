@@ -16,6 +16,38 @@ from datasets import generate
 from datasets.sonar import ScanSettings
 
 
+def simulated_inspections(base, settings, on_progress=None):
+    """Scan A of base, with a scan B made from it: a second survey with planted changes
+    (simulate_changes.py). settings: SimSettings or its JSON."""
+    from simulate_changes import SimSettings, simulate
+
+    if base.large is not None:
+        raise ValueError("Scan B can't be made from a scan opened as an overview with full detail on disk. "
+                         "Import it with every point, or thinned.")
+    if not isinstance(settings, SimSettings):
+        settings = SimSettings.from_json(settings)
+    name_a = list(base.clouds)[0]
+    points = np.asarray(base.clouds[name_a].points)
+    if len(points) < 200:
+        raise ValueError("Scan A has too few points to make a scan B from.")
+    sim = simulate(points, settings, on_progress=on_progress)
+    cloud_b = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(sim.points_b))
+    title_a = base.title.split(" + ")[0]
+    notes = [f"Scan B is simulated from scan A: {sim.title()}"]
+    notes += [f"Not planted: {text}" for text in sim.skipped]
+    kinds = {}
+    if name_a in base.kinds:
+        kinds["Scan A"] = base.kinds[name_a]
+    kinds["Scan B"] = f"simulated from scan A (seed {settings.seed})"
+    intensity = {"Scan A": base.intensity[name_a]} if name_a in base.intensity else {}
+    return Inspections(
+        title=f"{title_a} + simulated B", change=sim.title(),
+        clouds={"Scan A": base.clouds[name_a], "Scan B": cloud_b},
+        truth={"Scan A": sim.truth_a, "Scan B": sim.truth_b}, intensity=intensity, offset=base.offset.copy(),
+        kinds=kinds, notes=notes, truth_changes=list(sim.changes), from_below=base.from_below,
+        confidential=base.confidential, simulation=sim)
+
+
 @dataclass
 class AlignStep:
     transformation: np.ndarray  # 4x4, moves the source onto the target
@@ -37,6 +69,7 @@ class Inspections:
     truth_changes: list = field(default_factory=list)  # true changes as boxes (examples written to disk)
     from_below: bool = False  # a hull scanned from below: out is down and sideways, the camera starts under it
     confidential: bool = False  # came from the data folder: only saved inside it (see data_folder.py)
+    simulation: object = None  # simulate_changes.Simulation when scan B was made from scan A
 
 
 def misalign(cloud, rotation_deg, translation):
