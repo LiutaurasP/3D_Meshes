@@ -135,6 +135,7 @@ def test_where_b_ends_is_not_counted_as_a_miss(toe):
     ("bulge", "quay_wall_bulge", (2.0, 4.0), (0.2, 0.3)),
     ("dropped", "harbour_wall_scour", (1.0, 3.0), (0.0, 0.0)),
     ("debris", "harbour_basin_siltation", (3.0, 6.0), (0.4, 0.6)),
+    ("growth", "harbour_wall_scour", (1.5, 2.5), (0.2, 0.3)),
 ])
 def test_clear_changes_are_planted_where_they_belong_and_found(kind, scene, size, amount):
     points = scan_a(scene)

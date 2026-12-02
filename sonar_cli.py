@@ -4,6 +4,7 @@
     python sonar_cli.py compare a.csv b.csv --depth down --unit ft --report --csv --geojson
     python sonar_cli.py series scans/ --out results          # every scan against the first and the one before
     python sonar_cli.py compare a.laz b.laz --overview --full-detail   # huge scans (100 million points and more)
+    python sonar_cli.py simulate scan.laz --preset harbour --runs 20   # scan B with planted changes, how many found
 
 Each comparison: read both scans, align B to A (ICP), detect changes, measure volumes.
 Writes a summary to the terminal and, as asked, a PDF report, a CSV / GeoJSON of the
@@ -217,9 +218,77 @@ def write_report(series, run, path, args):
     write_pdf(path, info, overview, close_ups, height_map)
 
 
+def simulate(args, log=print):
+    """One scan: make scan B with planted changes (simulate_changes.py), align, detect, and say how
+    many were found. Prints only counts, kinds and sizes, never positions."""
+    from simulate_changes import PRESETS, benchmark, describe_site, analyse, run_once
+    from viewer.pipeline import load_inspections
+
+    path = Path(args.file)
+    options = options_from(args)
+    if options.mode == "overview":
+        log("Scan B can't be made from an overview: leave out --overview (or use --thin)")
+        return 2
+    log("Reading the scan...")
+    points = np.asarray(load_inspections(str(path), str(path), options).clouds["Scan A"].points)
+    settings = PRESETS[args.preset]()
+    settings.seed, settings.strength = args.seed, args.strength
+    detect = {"threshold": args.threshold,
+              "align": {"max_distance": args.match_distance, "method": args.method}}
+    site = analyse(points)
+    log(f"Scan A: {describe_site(site.summary())}")
+    if args.runs > 1:
+        result = benchmark(points, settings, args.runs, detect,
+                           on_progress=lambda fraction, text: log(f"  {text}") if fraction < 1 else None)
+        log(result.table())
+        return 0
+    sim, found, score, error = run_once(points, settings, site, detect)
+    for change in sim.changes:
+        state = "not found" if change["name"] in score.missed else "found"
+        log(f"  {change['name']:<22} {change['where']:<20} {abs(change['peak']) * 100:6.0f} cm   {state}")
+    for text in sim.skipped:
+        log(f"  not planted: {text}")
+    log(f"Planted changes: {score.line()}")
+    if error is not None:
+        log(f"Alignment off by {error * 100:.1f} cm")
+    if args.save:
+        target = Path(args.save)
+        if not data_folder.may_save(target, [path]):
+            log(f"Not writing {target}: scans from the data folder are only saved inside it")
+            return 2
+        import json
+
+        import open3d as o3d
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        o3d.io.write_point_cloud(str(target), o3d.geometry.PointCloud(o3d.utility.Vector3dVector(sim.points_b)))
+        truth = target.with_suffix(".planted.json")
+        truth.write_text(json.dumps({"settings": settings.to_json(), "changes": sim.changes,
+                                     "pose": sim.pose.tolist(), "gaps": sim.gaps}, indent=1), encoding="utf-8")
+        log(f"    wrote {target} and {truth.name}")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="sonar_cli", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
+    from simulate_changes import PRESETS
+
+    simulated = sub.add_parser("simulate", help="make scan B from one scan with planted changes, and score detection")
+    simulated.add_argument("file", help="the scan to make scan B from (scan A)")
+    simulated.add_argument("--preset", default="harbour", choices=list(PRESETS))
+    simulated.add_argument("--seed", type=int, default=1, help="each number gives another random scan B")
+    simulated.add_argument("--strength", type=float, default=1.0, help="all depths and heights times this")
+    simulated.add_argument("--runs", type=int, default=1, help="more than 1: that many random versions, summed up")
+    simulated.add_argument("--save", default=None, help="write scan B (and its planted changes as .planted.json)")
+    simulated.add_argument("--unit", default="m", choices=["m", "cm", "mm", "ft", "US ft"])
+    simulated.add_argument("--depth", default="auto", choices=["auto", "down", "up"])
+    simulated.add_argument("--method", default="point-to-point", choices=["point-to-point", "point-to-plane"])
+    simulated.add_argument("--match-distance", type=float, default=0.5)
+    simulated.add_argument("--threshold", type=float, default=None)
+    simulated.add_argument("--thin", type=float, default=None, metavar="CM")
+    simulated.add_argument("--section", type=float, nargs=2, default=None, metavar=("FROM", "TO"))
+    simulated.set_defaults(overview=False)
     for name, help_text in (("compare", "compare two scans (A = earlier, B = later)"),
                             ("series", "compare several scans of the same place, oldest first")):
         command = sub.add_parser(name, help=help_text)
@@ -251,6 +320,8 @@ def main(argv=None):
         command.add_argument("--inspector", default="")
     args = parser.parse_args(argv)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # PDF pictures without a window
+    if args.command == "simulate":
+        return simulate(args)
 
     from scan_formats import ALL_TYPES
     from viewer.pipeline import load_series

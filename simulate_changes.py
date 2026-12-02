@@ -588,9 +588,11 @@ def _resurvey(site, survey, noise, rng):
     if not survey.resurvey:
         return _Scan(points.copy(), np.arange(len(points)))
     centers, normals, flatness = _local_planes(points, site.tree)
-    # Points on flat surface are put back onto it (A's noise taken out), corners and edges stay
-    flat = flatness < 0.02
+    # Points on flat surface are put back onto it (A's noise taken out). Corners, edges and spots where
+    # two surfaces are close together (a pipe just above the seabed) stay: there the local plane is not
+    # the surface, and a point further from it than the noise is not noise.
     along = np.einsum("ni,ni->n", points - centers, normals)
+    flat = (flatness < 0.01) & (np.abs(along) <= 2.5 * site.noise)
     clean = points - np.where(flat[:, None], along[:, None] * normals, 0.0)
     # New sample positions: moved a little across the surface
     first = np.cross(normals, rng.normal(size=normals.shape))
