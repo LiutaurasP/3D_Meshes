@@ -1814,9 +1814,100 @@ def data_folder_checks():
     window.update_data_badge()
 
 
+def wait_sync(condition, limit_s=180):
+    """Let the app work until condition() holds (for the checks written as one function)."""
+    import time
+
+    end = time.time() + limit_s
+    while time.time() < end:
+        app.processEvents()
+        if condition():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def simulate_checks():
+    """Generate Scan B: made from scan A with planted changes, found again, undo, projects, files."""
+    import tempfile
+
+    import open3d as o3d
+
+    import data_folder
+    from datasets import generate
+    from simulate_changes import PRESETS
+    from viewer.simulate_dialog import SimulateDialog
+
+    window.show_simulate_dialog = False
+    window.show_import_dialog = False
+    idle = lambda: window._data_worker is None or not window._data_worker.isRunning()  # noqa: E731
+    wait_sync(idle)
+    old = window.inspections
+    window.pick_scene("harbour_wall_scour")
+    wait_sync(lambda: window.inspections is not old and idle())
+    old = window.inspections
+    settings = PRESETS["harbour"]()
+    settings.seed = 2
+    check("Generate Scan B starts", window.generate_scan_b(settings))
+    check("...and makes a scan B with planted changes",
+          wait_sync(lambda: window.inspections is not old and idle()) and window.simulation() is not None
+          and len(window.simulation().changes) >= 4 and window.inspections.title.endswith("simulated B"))
+    check("...whose true change can be shown", window.sidebar.truth.isEnabled())
+    check("...and the Scene card lists what was planted", "planted" in window.sidebar.scene_info.text())
+    window.sidebar.animate.setChecked(False)
+    window.align()
+    wait_sync(lambda: window.align_steps is not None and window._worker is not None
+              and not window._worker.isRunning())
+    window.detect_changes()
+    wait_sync(lambda: window.change_result is not None)
+    summary = window.sidebar.change_info.text()
+    total = len(window.simulation().changes)
+    found = next((int(part.split(" of ")[0].split()[-1]) for part in summary.split("Planted changes: found")[1:]), -1)
+    check("the summary says how many planted changes were found", found >= total - 1)
+    from viewer.report import collect
+
+    simulated = collect(window).get("simulation") or {}
+    check("the report says scan B is simulated and how much was found",
+          "simulated from scan A" in simulated.get("text", "") and "found" in (simulated.get("score") or ""))
+    check("...and the PDF is written", window.export_report(str(Path(tempfile.mkdtemp()) / "simulated.pdf")) >= 1)
+    planted = window.simulation().changes
+    old = window.inspections
+    while window.history.stack.undoText() != "Generate Scan B" and window.history.stack.canUndo():
+        window.history.stack.undo()
+    window.history.stack.undo()
+    check("undo takes scan B away again", wait_sync(lambda: window.inspections is not old and idle())
+          and window.simulation() is None)
+    old = window.inspections
+    window.history.stack.redo()
+    check("redo makes the same scan B again", wait_sync(lambda: window.inspections is not old and idle())
+          and window.simulation() is not None and window.simulation().changes == planted)
+
+    dialog = SimulateDialog(settings, window._site_of_a().summary(), on_preview=window._preview_parts, parent=window)
+    check("the dialog gives back the settings it was opened with",
+          dialog.settings().to_json() == {**settings.to_json(), "preset": "harbour"})
+    dialog.preview.setChecked(True)
+    check("...shows what was found in scan A", window._sim_preview is not None)
+    dialog.reject()
+    check("...and puts the scans back when closed", window._sim_preview is None
+          and window.scene.actors[window.target_name].GetVisibility())
+
+    folder = Path(tempfile.mkdtemp())
+    window.use_data_folder(folder)
+    path = folder / "made_up_scan.ply"
+    o3d.io.write_point_cloud(str(path), generate("harbour_wall_scour").a)
+    old = window.inspections
+    check("one scan opens with a scan B made from it", window.open_one_scan_and_generate_b(str(path), settings)
+          and wait_sync(lambda: window.inspections is not old and idle()) and window.simulation() is not None)
+    check("...and scan B is as confidential as scan A", window.confidential_open()
+          and not window._may_save(str(Path(tempfile.mkdtemp()) / "leak.subdron")))
+    data_folder.set_folder(None)
+    window.update_data_badge()
+
+
 def finish():
     from tests.no_dialogs import blocked
 
+    simulate_checks()
     data_folder_checks()
 
     check("no window waited for a click during the test", not blocked)

@@ -72,6 +72,10 @@ def build_menus(window):
     file_menu.addSeparator()
     file_menu.addAction(action(window, "Import Two Scans…", window.load_files, "Ctrl+Shift+I"))
     file_menu.addAction(action(window, "Import Scan Series…", lambda: window.open_series_dialog()))
+    file_menu.addAction(action(window, "Generate Scan B from Scan A…", lambda: window.generate_scan_b(),
+                               tip="A later scan made from scan A, with planted changes to find"))
+    file_menu.addAction(action(window, "Open One Scan and Generate Scan B…",
+                               lambda: window.open_one_scan_and_generate_b()))
     file_menu.addSeparator()
     file_menu.addAction(action(window, "Open from Data Folder…", window.open_from_data_folder))
     file_menu.addAction(action(window, "Set Data Folder…", window.choose_data_folder))

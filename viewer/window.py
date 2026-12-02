@@ -34,6 +34,7 @@ from viewer.pipeline import NO_MATCH, Inspections, build_inspections, load_inspe
 from viewer.scene import SceneView
 from viewer.settings import DataSettings, Settings, ViewSettings
 from viewer.series_view import SeriesMixin
+from viewer.simulate_view import SimulateMixin
 from viewer.sidebar import Sidebar
 from viewer.toast import Toast
 from viewer.undo import History
@@ -67,7 +68,7 @@ def to_cloud(points):
     return cloud
 
 
-class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
+class MainWindow(LargeScanMixin, SeriesMixin, SimulateMixin, QMainWindow):
     @property
     def change_result(self):
         return self._change_result
@@ -94,6 +95,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self.import_options = None  # {"Scan A": ImportOptions, "Scan B": ...} used for those files
         self.show_import_dialog = True  # tests switch the Import Scans dialog off
         self._pending_pose = None  # pose to restore once rebuilt data is ready (undo of a scene change)
+        self._simulate_setup()
 
         self.scene = SceneView(self, settings.view)
         self.setCentralWidget(self.scene.widget)
@@ -121,6 +123,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             callbacks={
                 "generate": self.generate,
                 "load_files": self.load_files,
+                "generate_b": self.generate_scan_b,
+                "load_one": self.open_one_scan_and_generate_b,
                 "new_seed": self.new_seed,
                 "random_offset": self.random_offset,
                 "align": self.align,
@@ -955,6 +959,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             "data": self.sidebar.data_snapshot(),
             "files": self.loaded_files,
             "import": self.import_options_json(),
+            "simulate": self.simulation_json,
             "pose": self.pose_state() if pose == "current" else pose,
         }
 
@@ -962,10 +967,12 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         """Undo / redo of a scene change: put the settings back and rebuild."""
         self.sidebar.restore_data_snapshot(state["data"])
         self._pending_pose = state["pose"]
+        self.simulation_json = state.get("simulate")
         if state["files"]:
             self.loaded_files = state["files"]
             self.import_options = self._options_from_json(state.get("import"))
-            self._start_data_worker(DataWorker(files=state["files"], options=self.import_options), "Loading scans...")
+            self._start_data_worker(DataWorker(files=state["files"], options=self.import_options,
+                                               simulate=self.simulation_json), "Loading scans...")
         else:
             self.loaded_files = None
             self.generate(record=False)
@@ -995,6 +1002,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             record = False
         if record and not self.history.applying:
             self.loaded_files = None
+            self.simulation_json = None  # another scene: scans as the example makes them
             self._record_scene_change("Change Scene")
         if self._data_worker is not None and self._data_worker.isRunning():
             self._generate_again = True
@@ -1003,7 +1011,17 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             return
         self._generate_again = False
         self.sidebar.read_data_settings(self.settings.data)
-        self._start_data_worker(DataWorker(data_settings=self.settings.data), "Updating the scene...")
+        self._start_data_worker(DataWorker(data_settings=self.settings.data, simulate=self.simulation_json),
+                                "Updating the scene...")
+
+    def _start_scene_worker(self, message):
+        """Build the current scene again: the files or the example, and scan B if it is simulated."""
+        self.sidebar.read_data_settings(self.settings.data)
+        if self.loaded_files:
+            worker = DataWorker(files=self.loaded_files, options=self.import_options, simulate=self.simulation_json)
+        else:
+            worker = DataWorker(data_settings=self.settings.data, simulate=self.simulation_json)
+        self._start_data_worker(worker, message)
 
     def load_files(self):
         """Ask for two scan files and load them. Returns False if the user cancelled."""
@@ -1043,16 +1061,19 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             return None
         return {name: ImportOptions.from_json(values) for name, values in data.items()}
 
-    def open_scan_files(self, path_a, path_b, options=None):
+    def open_scan_files(self, path_a, path_b, options=None, simulate=None, text="Import Scans"):
+        """simulate: settings (JSON) of a scan B made from scan A, instead of the file of B."""
         if self.series is not None:
             self.leave_series()
         before = {**self._applied_scene, "pose": self.pose_state()}
         self.loaded_files = (str(path_a), str(path_b))
         self.import_options = options
+        self.simulation_json = simulate
         after = self._scene_state(pose=None)
         self._applied_scene = after
-        self.history.push("Import Scans", lambda: self._restore_scene(after), lambda: self._restore_scene(before))
-        self._start_data_worker(DataWorker(files=self.loaded_files, options=options), "Loading scans...")
+        self.history.push(text, lambda: self._restore_scene(after), lambda: self._restore_scene(before))
+        self._start_data_worker(DataWorker(files=self.loaded_files, options=options, simulate=simulate),
+                                "Generating scan B..." if simulate else "Loading scans...")
 
     def _start_data_worker(self, worker, message):
         if self._data_worker is not None and self._data_worker.isRunning():
@@ -1092,6 +1113,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         if not inspections.truth and not inspections.truth_changes:
             total = sum(len(c.points) for c in inspections.clouds.values())
             self.sidebar.show_loaded_files(inspections.title, total)
+        self._simulation_ready(inspections)
         if not self._generate_again:
             if inspections.notes:
                 self.notify(inspections.title, " · ".join(inspections.notes), "info", seconds=8)
@@ -1488,14 +1510,17 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             summary += f"<br><b>{len(moves)} moved object{'s' if len(moves) != 1 else ''}</b>: {listed}"
 
         truth = self.inspections.truth
-        if truth:
+        planted = self._simulation_summary(result)
+        if planted:
+            summary += planted
+        elif truth:
             if truth[self.target_name].any() or truth[self.source_name].any():
                 found = score(result, truth[self.target_name], truth[self.source_name])
                 summary += (f"<br>Compared to the true change: found <b>{found.found:.0%}</b>, "
                             f"false alarms <b>{found.false_alarms:.0%}</b>")
             else:
                 summary += "<br>(nothing really changed in this scene)"
-        if self.inspections.truth_changes:
+        if self.inspections.truth_changes and not planted:
             from large_scans import true_change_score
 
             found, total, missed, extra = true_change_score(result.areas, self.inspections.truth_changes)
@@ -1660,6 +1685,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         data = self.sidebar.data_snapshot()
         data["source"] = "files" if self.loaded_files else "example"
         data["title"] = self.inspections.title
+        if self.simulation() is not None and self.simulation_json:
+            data["simulation"] = self.simulation_json  # scan B is made again from scan A when opened
         if self.loaded_files:
             data["files"] = [Path(path).name for path in self.loaded_files]
             data["offset"] = [float(v) for v in self.inspections.offset]
@@ -1801,6 +1828,9 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
                 self.loaded_files = None
                 self.sidebar.read_data_settings(self.settings.data)
                 inspections = build_inspections(self.settings.data)
+            self.simulation_json = None if (series_state and series) else data.get("simulation")
+            if self.simulation_json:
+                inspections = self._restore_simulation(inspections, scans)
             self.target_name, self.source_name = list(inspections.clouds)[:2]
 
             view = state.get("view", {})

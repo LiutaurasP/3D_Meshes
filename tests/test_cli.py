@@ -45,3 +45,20 @@ def test_series_summary(tmp_path):
     assert len(rows) == 3  # 2 and 3 against the first, 3 against 2
     removed = {(r["older"], r["newer"]): float(r["removed_m3"]) for r in rows}
     assert removed[("2025-01.laz", "2025-03.laz")] > removed[("2025-01.laz", "2025-02.laz")]
+
+
+def test_simulate_scores_planted_changes(tmp_path, capsys):
+    import open3d as o3d
+
+    from datasets import generate
+
+    o3d.io.write_point_cloud(str(tmp_path / "made_up.ply"), generate("harbour_wall_scour").a)
+    code = sonar_cli.main(["simulate", str(tmp_path / "made_up.ply"), "--seed", "2", "--save", str(tmp_path / "b.ply")])
+    assert code == 0
+    printed = capsys.readouterr().out
+    assert "Planted changes: found" in printed
+    planted = json.loads((tmp_path / "b.planted.json").read_text())
+    assert planted["changes"] and planted["settings"]["seed"] == 2
+    assert len(read_scan(tmp_path / "b.ply").points) > 10_000
+    assert sonar_cli.main(["simulate", str(tmp_path / "made_up.ply"), "--runs", "2"]) == 0
+    assert "2 random versions" in capsys.readouterr().out

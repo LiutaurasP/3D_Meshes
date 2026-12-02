@@ -54,6 +54,17 @@ def collect(window):
         "details": dict(getattr(window, "report_details", {}) or {}),
         "offset": [float(v) for v in offset],
     }
+    sim = getattr(window.inspections, "simulation", None)
+    if sim is not None:  # scan B was made from scan A with planted changes (simulate_changes.py)
+        info["files"] = info["files"][:1]
+        info["simulation"] = {"text": f"simulated from scan A: {sim.title()}", "score": None}
+        if window.change_result is not None:
+            from simulate_changes import score_simulation
+
+            result = window.change_result
+            score = score_simulation(result.areas, sim.changes, spacing=result.spacing, gaps=sim.gaps,
+                                     moves=getattr(result, "moves", None))
+            info["simulation"]["score"] = score.line()
     steps = window.align_steps
     if steps:
         last = steps[-1]
@@ -463,6 +474,11 @@ def write_pdf(path, info, overview, close_ups, height_map=None, series_charts=No
         kinds = info.get("kinds", {})
         for name, file in zip((a, b), info["files"]):
             rows.append((f"File {name[-1]}", f"{file}" + (f"  ({kinds[name]})" if kinds.get(name) else "")))
+    simulated = info.get("simulation")
+    if simulated:
+        rows.append((f"Scan {b[-1]}", simulated["text"]))
+        if simulated["score"]:
+            rows.append(("Planted changes", simulated["score"]))
     large = info.get("large")
     if large:
         stored = large["stored"]
