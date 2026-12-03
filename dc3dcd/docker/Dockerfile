@@ -1,7 +1,7 @@
 # DC3DCD (de Gélis et al. 2023) in its own image, apart from the app.
 # PyTorch 1.8.1 + CUDA 11.1 runs on Pascal (GTX 10xx) up to Ampere (RTX 30xx, A100).
 #
-#   docker build -t dc3dcd dc3dcd
+#   docker build -f dc3dcd/docker/Dockerfile -t dc3dcd dc3dcd
 #   docker run --gpus all --rm -it -v "<data folder>:/data" dc3dcd
 FROM pytorch/pytorch:1.8.1-cuda11.1-cudnn8-devel
 
@@ -28,7 +28,7 @@ RUN pip install --no-cache-dir torch-scatter==2.0.8 torch-sparse==0.6.12 torch-c
     && pip install --no-cache-dir torch-geometric==1.7.2 \
     && pip install --no-cache-dir torch-points-kernels==0.7.0
 
-COPY requirements.txt /tmp/requirements.txt
+COPY docker/requirements.txt /tmp/requirements.txt
 # open3d 0.12 lists unpinned Jupyter packages and the old "sklearn" stub, which no longer resolve
 # on Python 3.8, so it goes in without them; requirements.txt pins the ipywidgets it imports.
 # The env var lets the stub through in case another package still asks for it.
@@ -47,7 +47,7 @@ RUN git init /dc3dcd \
 COPY patches /patches
 RUN cd /dc3dcd && for p in /patches/*.patch; do patch -p1 < "$p" || exit 1; done
 
-COPY scripts /scripts
+COPY training /scripts
 WORKDIR /dc3dcd
 ENV PYTHONPATH=/dc3dcd WANDB_MODE=disabled
 CMD ["bash"]

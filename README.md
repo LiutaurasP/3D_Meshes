@@ -15,6 +15,13 @@ Know the basics? The Guide (or Help > Advanced Tutorial) has "The Storm Season":
 on a wind turbine foundation scanned four times (Timeline, cleaning, measuring, reporting).
 Quick check that the viewer works on your machine: python tests/smoke_test.py
 
+### Windows app bundle
+
+Extract the full `Subdron-Sonar-Studio-0.3.0-Windows-x64.zip` and open
+`Subdron Sonar Studio.exe` inside the extracted folder. The ZIP includes the
+desktop dependencies and the DC3DCD model. DC3DCD labeling runs on the CPU
+without a separate Python or Docker install.
+
 Tools in the app: before/after swipe (B), cross section (X), measure (T),
 notes pinned in 3D (N), saved camera views, command palette (Cmd/Ctrl+K),
 History tab. File > Export makes a PDF change report, a turntable GIF or a
@@ -62,6 +69,11 @@ exports) and fails if anything is missing in the package.
 On GitHub: Actions > Build app > Run workflow (or push a tag like v0.2.0)
 builds both apps; download them from the run's Artifacts.
 
+To include DC3DCD in a Windows build, place `sonar-whole-direction-15.npz` in
+`dc3dcd/work/models/` before running `packaging/build.py`. The build bundles the
+model when the file is present. To share the portable app, zip the entire
+`dist/Subdron Sonar Studio/` folder.
+
 Problems: unexpected errors are written to a log file (Help > Show Log File)
 instead of closing the app.
 
@@ -106,13 +118,6 @@ same numbers ("Compared to the true change") after Detect changes.
 
 Tests: python -m pytest tests (needs: pip install pytest)
 
-Change types with DC3DCD (dc3dcd/, work in progress, not part of the app yet):
-The methods above say that something changed and by how much, not what kind of change it is
-(scour, debris, sediment, a moved block). DC3DCD (de Gélis et al. 2023) learns that without
-hand labels: a Siamese KPConv network groups the changed points into clusters by itself, a
-person names the clusters once, and new scan pairs then get those names automatically. The
-authors' code runs in its own Docker image (PyTorch 1.8, CUDA 11.1, needs an NVIDIA GPU),
-apart from the app and its .venv; the two only share the folders dc3dcd/work/data and
-dc3dcd/work/runs. Real training needs a bigger GPU than a laptop's, e.g. a university cluster.
-Setup, what gets downloaded (about 10 GB), the Urb3DCD dataset from their paper and the plan:
-see dc3dcd/README.md.
+### Change types with DC3DCD
+
+Choose **Label changes with DC3DCD** after detecting changes in an aligned scan pair. Review and name clusters in the **Clusters** tab. Desktop labeling can run locally from an exported model. The [DC3DCD guide](dc3dcd/README.md) covers model setup, export and Docker training.

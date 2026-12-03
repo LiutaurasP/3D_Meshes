@@ -1,5 +1,7 @@
 """Areas tab: every changed area in a table, with a tag, a status and a comment for each."""
 
+from html import escape
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -41,11 +43,13 @@ class NumberItem(QTableWidgetItem):
 
 
 class AreasPanel(QWidget):
-    def __init__(self, on_select, on_edit, on_track=None, on_not_move=None):
+    def __init__(self, on_select, on_edit, on_track=None, on_not_move=None, on_clusters=None, cluster_names=None):
         """on_select(area index), on_edit(area index, field, value), on_track(track number),
         on_not_move(area index): "Not a move" was clicked for a moved object"""
         super().__init__()
         self.on_select, self.on_edit, self.on_track, self.on_not_move = on_select, on_edit, on_track, on_not_move
+        self.on_clusters = on_clusters
+        self.cluster_names = cluster_names
         self.tracks = []
         self.moves = []
         self.overview = False  # huge scans: the areas were found on the overview (✓ / ≈ marks)
@@ -67,7 +71,7 @@ class AreasPanel(QWidget):
         card.add(form)
 
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["#", "Change", "Volume", "Tag", "Status"])
+        self.table.setHorizontalHeaderLabels(["#", "Change", "Volume", "Name / cluster", "Status"])
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -80,6 +84,7 @@ class AreasPanel(QWidget):
         header.setSectionResizeMode(QHeaderView.ResizeToContents)
         header.setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._selected)
+        self.table.cellClicked.connect(self._area_clicked)
         card.add(self.table)
         layout.addWidget(card)
 
@@ -110,6 +115,10 @@ class AreasPanel(QWidget):
                                              and self.on_not_move(self.current))
         self.not_move_button.setVisible(False)
         self.detail_card.add(self.not_move_button)
+        self.show_clusters = button("Show clusters")
+        self.show_clusters.clicked.connect(self._open_selected_cluster)
+        self.show_clusters.hide()
+        self.detail_card.add(self.show_clusters)
         self.detail_card.add(hint("Tags, status and comments are saved in the project and listed in the report. "
                                   "Areas tagged False alarm are left out of the volume totals."))
         self.detail_card.setVisible(False)
@@ -171,6 +180,7 @@ class AreasPanel(QWidget):
         selected = self.current
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
+        names = self.cluster_names() if self.areas and self.cluster_names else {}
         for index, area in enumerate(self.areas):
             move = getattr(area, "_move", None)
             if not keep(area) or (move is not None and index == move.added != move.removed):
@@ -194,7 +204,20 @@ class AreasPanel(QWidget):
                 kind.setToolTip({"full detail": "Measured with every point (full detail)",
                                  "overview": "Value from the overview: not measured in full detail yet",
                                  "not in full detail": "Seen on the overview, but not there in full detail"}[where])
-            items = [number, kind, volume, QTableWidgetItem(area.tag), QTableWidgetItem(area.status)]
+            items = [number, kind, volume, QTableWidgetItem(area.display_tag), QTableWidgetItem(area.status)]
+            if self.on_clusters and area.dc3dcd_suggestion and area.dc3dcd_suggestion["clusters"]:
+                tag = items[3]
+                cluster = area.dc3dcd_suggestion["clusters"][0]
+                if not tag.text():
+                    name = names.get(cluster)
+                    tag.setText(f"Cluster #{cluster} · {name}" if name else f"Cluster #{cluster}")
+                    tag.setToolTip(f"Open cluster #{cluster}. Its name is shown here for reference.")
+                else:
+                    tag.setToolTip(f"Open cluster #{cluster}")
+                tag.setData(Qt.UserRole, cluster)
+                font = tag.font()
+                font.setUnderline(True)
+                tag.setFont(font)
             if area.tag == "False alarm":
                 for item in items:
                     item.setForeground(QColor(style.TEXT_FAINT))
@@ -207,10 +230,12 @@ class AreasPanel(QWidget):
     def select(self, index, notify=True):
         for row in range(self.table.rowCount()):
             if self.table.item(row, 0).data(Qt.UserRole) == index:
-                self.table.blockSignals(not notify)
+                self.table.blockSignals(True)
                 self.table.selectRow(row)
                 self.table.blockSignals(False)
                 self._show_detail(index)
+                if notify:
+                    self.on_select(index)
                 return
 
     def _selected(self):
@@ -219,7 +244,6 @@ class AreasPanel(QWidget):
             return
         index = self.table.item(rows[0].row(), 0).data(Qt.UserRole)
         self._show_detail(index)
-        self.on_select(index)
 
     def _show_detail(self, index):
         self.current = index
@@ -253,6 +277,19 @@ class AreasPanel(QWidget):
         elif self.overview:
             text += (f"<br><span style='color:{style.TEXT_DIM}'>≈ Values from the overview: not measured in full detail "
                      "yet.</span>")
+        suggestion = area.dc3dcd_suggestion
+        self.show_clusters.setVisible(self.on_clusters is not None)
+        clusters = suggestion["clusters"] if suggestion else []
+        self.show_clusters.setText(f"Open cluster #{clusters[0]}" if clusters else "Show clusters")
+        self.show_clusters.setToolTip("Open this area's strongest contributing cluster" if suggestion and suggestion["clusters"]
+                                      else "Check what is needed to show this area's cluster")
+        if suggestion is not None:
+            name = escape(area.suggestion_name) or "No change name"
+            text += (f"<br><b>DC3DCD</b> · {name} · {suggestion['agreement']:.0%} name agreement"
+                     f" · {suggestion['predicted_voxels']:,}/{suggestion['voxels']:,} voxels predicted")
+            if suggestion["clusters"]:
+                identifiers = ", ".join(f"#{cluster}" for cluster in clusters)
+                text += f"<br>Leading clusters · {identifiers}"
         self.detail.setText(text)
         self.not_move_button.setVisible(move is not None)
         self.tag.setCurrentIndex(TAGS.index(area.tag) if area.tag in TAGS else 0)
@@ -261,6 +298,17 @@ class AreasPanel(QWidget):
         self.detail_card.setVisible(True)
 
     # Through time
+
+    def _open_selected_cluster(self):
+        if self.current is not None and self.on_clusters:
+            self.on_clusters(self.current)
+
+    def _area_clicked(self, row, column):
+        index = self.table.item(row, 0).data(Qt.UserRole)
+        if column == 3 and self.table.item(row, column).data(Qt.UserRole) is not None:
+            self.on_clusters(index)
+        else:
+            self.on_select(index)
 
     def show_tracks(self, tracks, names, dates):
         """Areas followed through a scan series (empty hides the card)."""

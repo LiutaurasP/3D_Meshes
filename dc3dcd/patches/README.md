@@ -2,8 +2,7 @@
 
 The Dockerfile applies these, in order, to
 [IdeGelis/torch-points3d-DC3DCD](https://github.com/IdeGelis/torch-points3d-DC3DCD) at commit
-`15f1864`. Without them `train_deepCluster.py` stops before the first epoch on Linux. None of them
-changes the method.
+`15f1864`. They fix Linux startup errors and make a CPU smoke test possible.
 
 | Patch | Why |
 |---|---|
@@ -13,6 +12,7 @@ changes the method.
 | 0004-add-len-for-torch-geometric-1.7 | torch_geometric 1.7.2 counts a dataset with `len()`, but the cylinder datasets only define `__len__`, so `dataset.num_features` failed. |
 | 0005-import-leakyrelu | The DC3DCD models use `LeakyReLU` without importing it. |
 | 0006-pass-tracker-to-visualizer | `trainer_deepCluster.py` builds the `Visualizer` without the `tracker` argument it requires (`trainer.py` passes it). |
+| 0007-sonar-training | Supports the sonar model width and feature count, keeps caches and cluster votes consistent, rotates normals with the pair, handles empty clusters, and supports CPU FAISS. |
 
 To change or add one: clone the repo at that commit, edit, and save `git diff` into a new
 `000N-....patch` here (LF line endings, paths starting `a/torch_points3d/...`).

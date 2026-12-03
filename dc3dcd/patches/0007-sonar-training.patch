@@ -1,0 +1,221 @@
+diff --git a/torch_points3d/clustering_dc.py b/torch_points3d/clustering_dc.py
+index a309a9f..20a72c1 100644
+--- a/torch_points3d/clustering_dc.py
++++ b/torch_points3d/clustering_dc.py
+@@ -83,11 +83,7 @@ def run_kmeans(x, nmb_clusters):
+     clus.niter = 20
+     clus.max_points_per_centroid = 10000000
+     clus.min_points_per_centroid = 1
+-    res = faiss.StandardGpuResources()
+-    flat_config = faiss.GpuIndexFlatConfig()
+-    flat_config.useFloat16 = False
+-    flat_config.device = 0
+-    index = faiss.GpuIndexFlatL2(res, d, flat_config)
++    index = get_faiss_module(d)
+ 
+     # perform the training
+     clus.train(x, index)
+@@ -160,6 +156,8 @@ class Kmeans(object):
+ ################################################################################
+ #
+ def get_faiss_module(in_dim):
++    if not torch.cuda.is_available():
++        return faiss.IndexFlatL2(in_dim)
+     res = faiss.StandardGpuResources()
+     cfg = faiss.GpuIndexFlatConfig()
+     cfg.useFloat16 = False
+diff --git a/torch_points3d/datasets/change_detection/Urb3DCD_TranFeats_deepCluster.py b/torch_points3d/datasets/change_detection/Urb3DCD_TranFeats_deepCluster.py
+index f1b0cf2..63e81f1 100644
+--- a/torch_points3d/datasets/change_detection/Urb3DCD_TranFeats_deepCluster.py
++++ b/torch_points3d/datasets/change_detection/Urb3DCD_TranFeats_deepCluster.py
+@@ -21,12 +21,12 @@ IGNORE_LABEL = -1
+ # INV_OBJECT_LABEL = {i:"class " + str(i) for i in range(URB3DSIMUL_NUM_CLASSES)}
+ 
+ class Urb3DCDPairCylinder_DC(Urb3DSimulCylinder):
+-    def __init__(self, nb_cluster_kmeans=2, *args, **kwargs):
++    def __init__(self, nb_cluster_kmeans=2, *args, feature_count=10, **kwargs):
+         self.pseudo_labels = None
+         self.pseudo_labels_past = None
+         self.pseudo_label_vote = None
+         self.stage_dc = "train"
+-        self.n_feats = 10
++        self.n_feats = feature_count
+         super().__init__(*args, **kwargs)
+         self.nb_cluster_kmeans = nb_cluster_kmeans
+         if self._sample_per_epoch > 0:
+@@ -47,15 +47,14 @@ class Urb3DCDPairCylinder_DC(Urb3DSimulCylinder):
+                         self.filesPC1.append(f.path)
+                 curDir.close()
+         globPath.close()
++        self.filesPC0.sort()
++        self.filesPC1.sort()
+ 
+     def reset_pseudo_label(self):
+-        if self.pseudo_label_vote is None:
+-            self.pseudo_label_vote = []
+-            for i in range(len(self.filesPC0)):
+-                pair = self._load_save(i)
+-                self.pseudo_label_vote.append(torch.zeros((pair.pos_target.shape[0], self.nb_cluster_kmeans)))
+-        else:
+-            self.pseudo_label_vote = [torch.zeros(i.shape, dtype=torch.int8) for i in self.pseudo_label_vote]
++        self.pseudo_label_vote = [
++            torch.zeros((self._load_save(i).pos_target.shape[0], self.nb_cluster_kmeans), dtype=torch.int16)
++            for i in range(len(self.filesPC0))
++        ]
+         if self.pseudo_labels is not None:
+             self.pseudo_labels_past = self.pseudo_labels
+ 
+@@ -63,10 +62,12 @@ class Urb3DCDPairCylinder_DC(Urb3DSimulCylinder):
+         self._sample_per_epoch = n
+ 
+     def add_batch_pseudo_label(self, data, labels_onehot):
+-        areas = data.area[data.batch_target]
+-        for a in range(len(self.pseudo_label_vote)):
+-            # per area
+-            self.pseudo_label_vote[a][data.idx_target[areas == a], :] += labels_onehot[areas == a, :]
++        areas = data.area.cpu()[data.batch_target.cpu()]
++        indices = data.idx_target.cpu()
++        labels = labels_onehot.to(device="cpu", dtype=torch.int16)
++        for area in areas.unique().tolist():
++            mask = areas == area
++            self.pseudo_label_vote[area].index_add_(0, indices[mask].long(), labels[mask])
+ 
+     def finalise_pseudo_label(self):
+         self.pseudo_labels = [self.pseudo_label_vote[a].argmax(axis=1) for a in range(len(self.pseudo_label_vote))]
+@@ -135,6 +136,7 @@ class Urb3DCDPairCylinder_DC(Urb3DSimulCylinder):
+ 
+ 
+     def _load_save(self, i):
++        i = int(i)
+         if self.pre_transform is not None:
+             pc0, pc1, label, feats0, feats1 = self._preproc_clouds_loader(i)
+         else:
+@@ -147,10 +149,11 @@ class Urb3DCDPairCylinder_DC(Urb3DSimulCylinder):
+         return pair
+ 
+     def hand_craft_process(self, comp_normal=False):
+-        existfile = True
+-        for idx in range(len(self.filesPC0)):
+-            exist_file = existfile and osp.isfile(osp.join(self.preprocessed_dir, 'pc0_{}.pt'.format(idx)))
+-            exist_file = existfile and osp.isfile(osp.join(self.preprocessed_dir, 'pc1_{}.pt'.format(idx)))
++        exist_file = all(
++            osp.isfile(osp.join(self.preprocessed_dir, f'pc{scan}_{idx}.pt'))
++            for idx in range(len(self.filesPC0))
++            for scan in (0, 1)
++        )
+         if not self.reload_preproc or not exist_file:
+             for idx in range(len(self.filesPC0)):
+                 pc0, pc1, label, feat0, feat1 = self.clouds_loader(idx, nameInPly=self.nameInPly, feats =True)
+@@ -221,7 +224,9 @@ class Urb3DCDPairCylinder_DC(Urb3DSimulCylinder):
+         for i in range(1, len(self.pseudo_labels)):
+             nb_elt_class += np.bincount(self.pseudo_labels[i], minlength=self.nb_cluster_kmeans)
+         # weight_classes = 1 - (nb_elt_class / nb_elt_class.sum())
+-        weight_classes = np.sqrt(nb_elt_class.mean() / nb_elt_class)
++        weight_classes = np.zeros_like(nb_elt_class, dtype=float)
++        used = nb_elt_class > 0
++        weight_classes[used] = np.sqrt(nb_elt_class[used].mean() / nb_elt_class[used])
+         weight_classes = weight_classes / np.sum(weight_classes)
+         # self._plabel_counts = weight_classes
+         self.weight_classes = torch.from_numpy(weight_classes).float()
+@@ -321,7 +326,7 @@ class Urb3DCDPairCylinder_DC(Urb3DSimulCylinder):
+         dataPC1_cyl = cylinder_sampler(dataPC1)
+         pair_cyl = Pair(pos=dataPC0_cyl.pos, pos_target=dataPC1_cyl.pos, y=dataPC1_cyl.y, x=dataPC0_cyl.x, x_target=dataPC1_cyl.x)
+         if self.DA:
+-            pair_cyl.data_augment()
++            pair_cyl.data_augment(rotate_normals=self.n_feats >= 3)
+         pair_cyl.normalise()
+         return pair_cyl
+ 
+@@ -362,6 +367,7 @@ class Urb3DCDDataset_deepCluster(BaseSiameseDataset):
+             reload_trees=self.dataset_opt.load_trees,
+             nameInPly=self.dataset_opt.nameInPly,
+             nb_cluster_kmeans=self.nb_cluster_kmeans,
++            feature_count=self.dataset_opt.get("feature_count", 10),
+         )
+         self.train_dataset_kmeans = Urb3DCDPairCylinder_DC(
+             filePaths=self.dataset_opt.dataTrainFile,
+@@ -375,6 +381,7 @@ class Urb3DCDDataset_deepCluster(BaseSiameseDataset):
+             reload_trees=self.dataset_opt.load_trees,
+             nameInPly=self.dataset_opt.nameInPly,
+             nb_cluster_kmeans=self.nb_cluster_kmeans,
++            feature_count=self.dataset_opt.get("feature_count", 10),
+         )
+         self.val_dataset = Urb3DCDPairCylinder_DC(
+             filePaths=self.dataset_opt.dataValFile,
+@@ -387,6 +394,7 @@ class Urb3DCDDataset_deepCluster(BaseSiameseDataset):
+             reload_trees=self.dataset_opt.load_trees,
+             nameInPly=self.dataset_opt.nameInPly,
+             nb_cluster_kmeans=self.nb_cluster_kmeans,
++            feature_count=self.dataset_opt.get("feature_count", 10),
+         )
+ 
+         self.test_dataset = Urb3DCDPairCylinder_DC(
+@@ -400,6 +408,7 @@ class Urb3DCDDataset_deepCluster(BaseSiameseDataset):
+             reload_trees=self.dataset_opt.load_trees,
+             nameInPly=self.dataset_opt.nameInPly,
+             nb_cluster_kmeans=self.nb_cluster_kmeans,
++            feature_count=self.dataset_opt.get("feature_count", 10),
+         )
+         self.num_classes_orig = self.train_dataset.num_classes
+ 
+diff --git a/torch_points3d/datasets/change_detection/Urb3DCD_deepCluster.py b/torch_points3d/datasets/change_detection/Urb3DCD_deepCluster.py
+index 0930ffc..68b562e 100644
+--- a/torch_points3d/datasets/change_detection/Urb3DCD_deepCluster.py
++++ b/torch_points3d/datasets/change_detection/Urb3DCD_deepCluster.py
+@@ -43,10 +43,12 @@ class Urb3DCDPairCylinder_DC(Urb3DSimulCylinder):
+         self._sample_per_epoch = n
+ 
+     def add_batch_pseudo_label(self, data, labels_onehot):
+-        areas = data.area[data.batch_target]
++        areas = data.area.cpu()[data.batch_target.cpu()]
++        indices = data.idx_target.cpu()
++        labels = labels_onehot.cpu()
+         for a in range(len(self.pseudo_label_vote)):
+-            # per area
+-            self.pseudo_label_vote[a][data.idx_target[areas == a], :] += labels_onehot[areas == a, :]
++            area_mask = areas == a
++            self.pseudo_label_vote[a][indices[area_mask], :] += labels[area_mask, :]
+ 
+     def finalise_pseudo_label(self):
+         self.pseudo_labels = [self.pseudo_label_vote[a].argmax(axis=1) for a in range(len(self.pseudo_label_vote))]
+diff --git a/torch_points3d/datasets/change_detection/pair.py b/torch_points3d/datasets/change_detection/pair.py
+index d0ad44d..45d3c23 100644
+--- a/torch_points3d/datasets/change_detection/pair.py
++++ b/torch_points3d/datasets/change_detection/pair.py
+@@ -89,7 +89,7 @@ class Pair(Data):
+         self.pos_target[:, 2] = (self.pos_target[:, 2] - minG[2])  # z
+ 
+ 
+-    def data_augment(self, angle=2 * np.pi, paramGaussian=[0.01, 0.05], color_aug=False):
++    def data_augment(self, angle=2 * np.pi, paramGaussian=[0.01, 0.05], color_aug=False, rotate_normals=False):
+         """
+         Random data augmentation
+         """
+@@ -99,6 +99,14 @@ class Pair(Data):
+             torch.float32)
+         self.pos[:, :2] = torch.matmul(self.pos[:, :2], M)  # perform the rotation efficiently
+         self.pos_target[:, :2] = torch.matmul(self.pos_target[:, :2], M)
++        if rotate_normals:
++            for features in (self.x, self.x_target):
++                normals = features[:, :3].clone()
++                normals[:, :2] = torch.matmul(normals[:, :2], M)
++                major = normals.abs().argmax(dim=1, keepdim=True)
++                sign = torch.where(normals.gather(1, major) < 0, -1.0, 1.0)
++                features[:, :3] = normals * sign
++
+ 
+         # random gaussian noise
+         sigma, clip = paramGaussian
+diff --git a/torch_points3d/models/change_detection/siamencfusionskipkpconv_dc.py b/torch_points3d/models/change_detection/siamencfusionskipkpconv_dc.py
+index 60165fc..e23e4dc 100644
+--- a/torch_points3d/models/change_detection/siamencfusionskipkpconv_dc.py
++++ b/torch_points3d/models/change_detection/siamencfusionskipkpconv_dc.py
+@@ -76,7 +76,7 @@ class SiamEncFusionSkipKPConv_DC(UnwrappedUnetBasedModel):
+         # Unshared weight :  2 down modules
+         # Build final MLP
+         self.last_mlp_opt = option.mlp_cls
+-        in_feat = 64  # self.last_mlp_opt.nn[0] + self._num_categories
++        in_feat = option.up_conv.up_conv_nn[-1][-1]
+         self.FC_layer = Sequential()
+         for i in range(len(self.last_mlp_opt.nn)):
+             self.FC_layer.add_module(

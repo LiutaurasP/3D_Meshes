@@ -1,6 +1,7 @@
 numpy
 open3d
 scipy
+scikit-learn
 plotly
 PySide6-Essentials
 pyvista

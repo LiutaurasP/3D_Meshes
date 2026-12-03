@@ -12,6 +12,8 @@ Showing a part in full detail swaps the clouds for every point of both scans in 
 are also added to the overview's results. "Back to overview" restores the overview as it was.
 """
 
+from hashlib import sha256
+
 import numpy as np
 import open3d as o3d
 
@@ -26,6 +28,7 @@ def to_cloud(points):
 class LargeScanMixin:
     def _large_setup(self):
         self._large_worker = None
+        self._large_dc3dcd = {}
         self._large_saved = None  # the overview (inspections, pose, camera) while a part is shown in full detail
         self._large_box = None  # (low, high, title) of the part shown in full detail
         self._large_threshold = None  # change threshold in full detail, measured once per pair of scans
@@ -54,6 +57,7 @@ class LargeScanMixin:
             self._large_worker.requestInterruption()
         self._large_saved = None
         self._large_box = None
+        self._large_dc3dcd = {}
         self._large_threshold = None
         self._large_parts = []
         self._large_parts_key = None
@@ -210,6 +214,7 @@ class LargeScanMixin:
             return
         if self._data_worker is not None and self._data_worker.isRunning():
             return
+        self.cancel_dc3dcd()
         if self._large_saved is None:
             self._large_saved = {"inspections": self.inspections, "pose": self.pose_state(),
                                  "camera": self.scene.current_view()}
@@ -412,14 +417,40 @@ class LargeScanMixin:
 
     # Projects
 
+    def _large_dc3dcd_key(self, result):
+        if not self.in_large_detail():
+            return None
+        low, high, _ = self._large_box
+        digest = sha256(np.asarray((low, high), dtype="<f8").tobytes())
+        digest.update(np.asarray(self.scene.matrices[self.source_name], dtype="<f8").tobytes())
+        digest.update(result.method.encode("utf-8"))
+        digest.update(np.asarray((result.threshold, len(result.changed_a), len(result.changed_b)), dtype="<f8").tobytes())
+        for name in (self.target_name, self.source_name):
+            digest.update(np.ascontiguousarray(self.clouds[name].points, dtype="<f8"))
+        for area in result.areas:
+            digest.update(np.asarray((area.low, area.high), dtype="<f8").tobytes())
+            digest.update(np.asarray((area.peak, len(area.index_b)), dtype="<f8").tobytes())
+            digest.update(np.asarray(area.index_b, dtype="<i8").tobytes())
+        return digest.hexdigest()
+
+    def _large_restore_dc3dcd(self, result):
+        saved = self._large_dc3dcd.get(self._large_dc3dcd_key(result))
+        if saved and len(saved["areas"]) == len(result.areas):
+            result.dc3dcd_checkpoint = saved["checkpoint"]
+            for area, suggestion in zip(result.areas, saved["areas"]):
+                area.dc3dcd_suggestion = suggestion
+
     def _large_project_state(self):
         pair = self.large_pair()
         if pair is None or not self.loaded_files:
             return None
-        return {"paths": {name: str(path) for name, path in pair.paths.items()},
-                "options": {name: options.to_json() for name, options in pair.options.items()},
-                "cell": pair.cell, "section": list(pair.section) if pair.section else None,
-                "threshold": self._large_threshold}
+        state = {"paths": {name: str(path) for name, path in pair.paths.items()},
+                 "options": {name: options.to_json() for name, options in pair.options.items()},
+                 "cell": pair.cell, "section": list(pair.section) if pair.section else None,
+                 "threshold": self._large_threshold}
+        if self._large_dc3dcd:
+            state["dc3dcd_suggestions"] = self._large_dc3dcd
+        return state
 
     def _large_reopen(self, state):
         """A project of huge scans: its overview is in the project, the full detail comes from the
@@ -429,6 +460,7 @@ class LargeScanMixin:
         from scan_formats import ImportOptions
 
         paths = state.get("paths") or {}
+        self._large_dc3dcd = dict(state.get("dc3dcd_suggestions") or {})
         if not paths or not all(Path(p).exists() for p in paths.values()):
             self.sidebar.show_large(None, None, [])
             if paths:

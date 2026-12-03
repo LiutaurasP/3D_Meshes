@@ -63,3 +63,26 @@ def test_every_comparison_of_a_series_keeps_its_changes_and_tags(tmp_path):
     kept = found[(1, 2)].areas[0]
     assert (kept.tag, kept.status, kept.comment) == ("Scour", "Checked", "diver in May")
     assert kept.index_a.tolist() == [1, 2] and len(points) == 3
+
+
+def test_dc3dcd_suggestions_survive_saving_without_becoming_manual_tags(tmp_path):
+    from change_detection import ChangeArea, ChangeResult
+
+    path = tmp_path / "suggestions.subdron"
+    suggestion = {"name": "debris", "agreement": 0.8, "voxels": 10, "predicted_voxels": 9, "clusters": [4, 17]}
+    area = ChangeArea(np.array([], dtype=int), np.arange(10), np.zeros(3), np.ones(3), 0.6, 10,
+                      tag="Damage", dc3dcd_suggestion=suggestion)
+    checkpoint = "sonar-whole-direction-15@f00"
+    result = ChangeResult(np.zeros(10), np.ones(10), np.zeros(10, bool), np.ones(10, bool), 0.1, 0.05, [area],
+                          dc3dcd_checkpoint=checkpoint)
+    state = {"data": {"scene": "harbour_wall_scour"}, "series": {}, "detection": {}}
+    clouds = [np.zeros((10, 3)) for _ in range(3)]
+    project.save(path, state, changes=result, series=(clouds, {}, {(1, 2): result}))
+
+    state, _, saved, _, _ = project.load(path)
+    for restored in (saved, state["series"]["comparison_results"][(1, 2)]):
+        assert restored.dc3dcd_checkpoint == checkpoint
+        assert restored.areas[0].dc3dcd_suggestion == suggestion
+        assert restored.areas[0].display_tag == "Damage"
+        restored.areas[0].tag = ""
+        assert restored.areas[0].display_tag == "Debris (DC3DCD)"

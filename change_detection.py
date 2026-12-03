@@ -65,6 +65,20 @@ class ChangeArea:
     tag: str = ""  # debris, scour, damage, sediment, false alarm, ...
     status: str = ""  # open, checked, resolved
     comment: str = ""
+    dc3dcd_suggestion: dict = None
+
+    @property
+    def suggestion_name(self):
+        data = self.dc3dcd_suggestion or {}
+        name = data.get("name") or ""
+        return name if "contributors" in data else name.capitalize()
+
+    @property
+    def display_tag(self):
+        if self.tag:
+            return self.tag
+        name = self.suggestion_name
+        return f"{name} (DC3DCD)" if name else ""
 
     @property
     def volume(self):
@@ -103,6 +117,7 @@ class ChangeResult:
     measured_b: np.ndarray = None
     registration_error: float = None  # metres, estimated from the data (see m3c2.py)
     cylinder_radius: float = None  # metres, the M3C2 cylinder that was used
+    dc3dcd_checkpoint: str = None
 
     @property
     def n_unmeasured(self):

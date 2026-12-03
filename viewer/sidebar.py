@@ -41,8 +41,8 @@ from viewer.widgets import (
 
 FROM_FILES = "files"
 ICP_METHODS = (("Point to point", "point-to-point"), ("Point to plane", "point-to-plane"))
-PAGES = ("Settings", "Areas", "Guide", "History")
-SETTINGS_PAGE, AREAS_PAGE, GUIDE_PAGE, HISTORY_PAGE = range(4)
+PAGES = ("Settings", "Areas", "Clusters", "Guide", "History")
+SETTINGS_PAGE, AREAS_PAGE, CLUSTERS_PAGE, GUIDE_PAGE, HISTORY_PAGE = range(len(PAGES))
 
 
 def scene_label(scene):
@@ -122,14 +122,20 @@ class Sidebar(QWidget):
         self.pages = QStackedWidget()
         self.pages.addWidget(scrolling(settings))
         from viewer.areas_panel import AreasPanel
+        from viewer.clusters_panel import ClustersPanel
 
         areas_page, areas_layout = page_layout()
         self.areas_panel = AreasPanel(lambda index: self.callbacks["focus_area"](index),
                                       lambda index, field, value: self.callbacks["area_edit"](index, field, value),
                                       lambda number: self.callbacks["show_track"](number),
-                                      lambda index: self.callbacks["not_a_move"](index))
+                                      lambda index: self.callbacks["not_a_move"](index),
+                                      self.callbacks["show_area_clusters"], self.callbacks["area_cluster_names"])
         areas_layout.addWidget(self.areas_panel)
         self.pages.addWidget(scrolling(areas_page))
+        self.clusters_panel = ClustersPanel(self.callbacks["cluster_library"], self.callbacks["scan_clusters"],
+                                            self.callbacks["cancel_dc3dcd"], self.callbacks["cluster_renamed"],
+                                            self.callbacks["cluster_area_overlay"])
+        self.pages.addWidget(scrolling(self.clusters_panel))
         self.pages.addWidget(scrolling(self._guide_page()))
         self.history_page, self.history_layout = page_layout()  # filled by add_history_page
         self.pages.addWidget(self.history_page)
@@ -409,11 +415,17 @@ class Sidebar(QWidget):
     # Layout of the panel itself (for project files)
 
     def panel_state(self):
-        return {"page": self.pages.currentIndex(),
+        page = PAGES[self.pages.currentIndex()]
+        legacy = {"Settings": 0, "Areas": 1, "Guide": 2, "History": 3}
+        return {"page": legacy.get(page, 0), "page_name": page,
                 "expanded": {title: card.header.isChecked() for title, card in self.cards.items()}}
 
     def restore_panel_state(self, state):
-        self.show_page(state.get("page", 0))
+        page = state.get("page_name", state.get("page", "Settings"))
+        if isinstance(page, int):
+            old_pages = ("Settings", "Areas", "Guide", "History")
+            page = old_pages[page] if 0 <= page < len(old_pages) else "Settings"
+        self.show_page(PAGES.index(page) if page in PAGES else SETTINGS_PAGE)
         for title, expanded in state.get("expanded", {}).items():
             if title in self.cards:
                 self.cards[title].header.setChecked(expanded)
@@ -660,6 +672,18 @@ class Sidebar(QWidget):
         card.add(self.detect_button)
         self.change_progress = card.add(thin_progress())
 
+        self.dc3dcd_button = button("Label changes with DC3DCD",
+                                    tooltip="Run Detect changes on the current pair first")
+        self.dc3dcd_button.setEnabled(False)
+        self.dc3dcd_button.clicked.connect(self.callbacks["dc3dcd"])
+        card.add(self.dc3dcd_button)
+        self.dc3dcd_cancel = button("Cancel DC3DCD")
+        self.dc3dcd_cancel.clicked.connect(self.callbacks["cancel_dc3dcd"])
+        self.dc3dcd_cancel.hide()
+        card.add(self.dc3dcd_cancel)
+        self.dc3dcd_info = card.add(hint(""))
+        self.dc3dcd_info.hide()
+
         row = QHBoxLayout()
         row.setSpacing(10)
         self.changes_swatch = ColorSwatch(
@@ -709,6 +733,19 @@ class Sidebar(QWidget):
         self.change_progress.setVisible(busy)
         if busy:
             self.change_info.setText("Comparing the scans…")
+
+    def set_dc3dcd_state(self, ready, running=False, cancelling=False):
+        self.dc3dcd_button.setEnabled(ready)
+        self.dc3dcd_button.setToolTip(
+            "Suggest names for detected areas from the current aligned pair" if ready
+            else "DC3DCD is running" if running else "Run Detect changes on the current pair first"
+        )
+        self.dc3dcd_cancel.setVisible(running)
+        self.dc3dcd_cancel.setEnabled(running and not cancelling)
+
+    def set_dc3dcd_progress(self, text):
+        self.dc3dcd_info.setText(text)
+        self.dc3dcd_info.setVisible(bool(text))
 
     def show_changes_result(self, summary, area_lines):
         self.change_info.setText(summary)

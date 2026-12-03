@@ -26,6 +26,7 @@ from scan_formats import ALL_TYPES, ImportOptions
 from scan_formats import FILE_FILTER as SCAN_FILES
 from viewer import prefs, project, style
 from viewer.animation import AlignmentAnimation, AlignWorker, ChangeWorker, DataWorker
+from viewer.dc3dcd import DC3DCDMixin
 from viewer.large_view import LargeScanMixin
 from viewer.branding import APP_NAME, LOGO_PATH, PROJECT_EXTENSION, PROJECT_FILTER, VERSION
 from viewer.menus import build_menus
@@ -63,7 +64,7 @@ def to_cloud(points):
     return cloud
 
 
-class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
+class MainWindow(DC3DCDMixin, LargeScanMixin, SeriesMixin, QMainWindow):
     @property
     def change_result(self):
         return self._change_result
@@ -76,6 +77,9 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             # While aligning without the changes they are found again right after: no hint meanwhile
             found = result is not None and bool(result.areas)
             sidebar.set_stable_ready(found or getattr(self, "_detect_after_align", False))
+            self.cluster_library.refresh(result)
+            sidebar.clusters_panel.set_result(result)
+            self._update_dc3dcd()
 
     """Main application window: 3D scene in the middle, side panel on the right."""
 
@@ -104,6 +108,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self._worker = None
         self._data_worker = None
         self._change_worker = None
+        self._dc3dcd_setup()
         self._generate_again = False
         self.change_result = None
         self._animation = None
@@ -123,6 +128,14 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
                 "reset_alignment": self.reset_alignment,
                 "animate": self.set_animate,
                 "detect": self.detect_changes,
+                "dc3dcd": self.label_changes_dc3dcd,
+                "cancel_dc3dcd": self.cancel_dc3dcd,
+                "scan_clusters": self.scan_clusters,
+                "cluster_library": self.cluster_library,
+                "cluster_area_overlay": self.cluster_area_overlay,
+                "cluster_renamed": self.refresh_cluster_names,
+                "show_area_clusters": self.show_area_clusters,
+                "area_cluster_names": self.area_cluster_names,
                 "changes_visible": self.scene.set_changes_visible,
                 "changes_color": self.set_changes_color,
                 "areas_visible": self.scene.set_areas_visible,
@@ -1341,7 +1354,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         if busy or animating:
             return
         self._detect_before = self.pose_state()
-        self._detect_pair = self.series_pair
+        self._detect_scan = self._comparison_key()
+        self.cancel_dc3dcd()
         self.sidebar.read_data_settings(self.settings.data)
         data = self.settings.data
 
@@ -1350,6 +1364,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         aligned_b.transform(self.scene.matrices[self.source_name])
 
         self.sidebar.set_detecting(True)
+        self._update_dc3dcd()
         self.statusBar().showMessage("Detecting changes...")
         self._clock.start()
         threshold = None if data.auto_threshold else data.change_threshold
@@ -1369,12 +1384,14 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
 
     def _on_changes_failed(self, message):
         self.sidebar.set_detecting(False)
+        self._update_dc3dcd()
         self.statusBar().clearMessage()
         self.notify("Change detection failed", message, "warning", seconds=8)
 
     def _on_changes(self, result):
-        if self.series is not None and getattr(self, "_detect_pair", None) != self.series_pair:
+        if self._detect_scan != self._comparison_key():
             self.sidebar.set_detecting(False)  # found for a comparison that is no longer shown
+            self._update_dc3dcd()
             if self.series_pair is not None and self.is_aligned() and self.change_result is None \
                     and self.sidebar.timeline_auto.isChecked():
                 QTimer.singleShot(0, self.detect_changes)
@@ -1382,6 +1399,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         previous = (self._detect_before or {}).get("changes")
         if previous is not None:
             carry_over_tags(previous.areas, result.areas)
+        self._large_restore_dc3dcd(result)
         seconds = self._clock.elapsed() / 1000
         self.sidebar.set_detecting(False)
         self.statusBar().showMessage(f"Change detection took {seconds:.1f} s", 4000)
@@ -1501,14 +1519,15 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         if measured(area, self.overview_shown()) == "overview":  # 3D labels can't draw ≈: ~ = overview value
             volume = f"~{volume}" if volume else volume
         label = f"{number}: {area.kind} {area.peak:+.2f} m" + (f" · {volume}" if volume else "")
-        return label + (f" · {area.tag}" if area.tag else "")
+        return label + (f" · {area.display_tag}" if area.display_tag else "")
 
     def _area_labels(self, areas, limit=10, moves=()):
         """Labels for the biggest areas only (the list is sorted by size), the rest get just a box.
         A moved object gets one label (where it was), with an arrow to where it is now."""
         labels = [self._area_label(i, area) if i <= limit else "" for i, area in enumerate(areas, start=1)]
         for move in moves:
-            labels[move.removed] = f"{move.removed + 1}: moved {move.distance:.1f} m"
+            tag = areas[move.removed].display_tag
+            labels[move.removed] = f"{move.removed + 1}: moved {move.distance:.1f} m" + (f" · {tag}" if tag else "")
             if move.added != move.removed:
                 labels[move.added] = ""
         return labels
@@ -1564,7 +1583,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         self._draw_areas(result)
         self.sidebar.areas_panel.show_areas(result.areas, moves=getattr(result, "moves", None) or [],
                                             overview=self.overview_shown())
-        self.sidebar.areas_panel.select(index, notify=False)
+        if index is not None:
+            self.sidebar.areas_panel.select(index, notify=False)
 
     def focus_area(self, row):
         if self.change_result and 0 <= row < len(self.change_result.areas):
@@ -1610,6 +1630,7 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
             f"{self.inspections.title}   |   {counts}   |   {self.source_name}: {pose}"
             f"   |   Navigation: {self.scene.navigation}"
         )
+        self._update_dc3dcd()
 
     # Projects
 
@@ -2133,6 +2154,11 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
         threading.Thread(target=visualize_inspections, args=(a, b), daemon=True).start()
 
     def closeEvent(self, event):
+        if self._dc3dcd_worker is not None:
+            self._dc3dcd_closing = True
+            self.cancel_dc3dcd()
+            event.ignore()
+            return
         if not getattr(self, "skip_save_prompt", False) and not self.maybe_save():
             event.ignore()
             return
@@ -2152,6 +2178,8 @@ class MainWindow(LargeScanMixin, SeriesMixin, QMainWindow):
                        self._large_worker):
             if worker is not None:
                 worker.wait()
+        if self.sidebar.clusters_panel.preview is not None:
+            self.sidebar.clusters_panel.preview.close()
         self.scene.close()
         super().closeEvent(event)
 

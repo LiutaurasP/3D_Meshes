@@ -7,6 +7,12 @@ The original Plotly viewer is unchanged: run main.py for it, or use the
 import sys
 from datetime import datetime
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--dc3dcd-worker"]:
+    from dc3dcd.inference.job import main as label_pair
+
+    label_pair(sys.argv[2:])
+    raise SystemExit
+
 from viewer.branding import APP_NAME, LOGO_PATH, PROJECT_EXTENSION, VERSION, apply_identity, set_process_name
 
 set_process_name()  # before Qt starts, so the menu bar shows the app's name

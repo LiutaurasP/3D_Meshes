@@ -1,0 +1,12 @@
+ARG DC3DCD_SOURCE_IMAGE=dc3dcd:sonar-paper
+FROM ${DC3DCD_SOURCE_IMAGE}
+
+RUN conda create --yes --name urb3dcd-features --override-channels --channel conda-forge \
+    python=3.10 numpy=1.26 scipy scikit-learn python-pdal plyfile progress \
+    && conda clean --all --yes
+
+RUN sed -i 's/np\.float\>/float/g; /^[[:space:]]*p\.validate()/d' \
+    /dc3dcd/HandCrafedFeaturesExtraction/FeatureExtract.py
+
+ENV PATH=/opt/conda/envs/urb3dcd-features/bin:$PATH
+ENV OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1

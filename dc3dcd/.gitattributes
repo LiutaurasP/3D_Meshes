@@ -1,4 +1,5 @@
 # These run inside Linux containers: keep LF even on Windows checkouts
 *.sh text eol=lf
 Dockerfile text eol=lf
+Dockerfile.* text eol=lf
 *.patch text eol=lf

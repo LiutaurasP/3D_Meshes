@@ -71,9 +71,13 @@ def changes_to_files(result):
             saved["detail"] = int(area.detail)
         if getattr(area, "detail_only", False):
             saved["detail_only"] = True
+        if area.dc3dcd_suggestion is not None:
+            saved["dc3dcd_suggestion"] = area.dc3dcd_suggestion
     summary = {"threshold": result.threshold, "spacing": result.spacing, "areas": areas,
                "noise": result.noise, "lod": result.lod,
                "moves": [move.to_json() for move in getattr(result, "moves", None) or []]}
+    if result.dc3dcd_checkpoint is not None:
+        summary["dc3dcd_checkpoint"] = result.dc3dcd_checkpoint
     return summary, arrays
 
 
@@ -88,6 +92,7 @@ def changes_from_files(summary, arrays):
             area.detail = saved["detail"]
         if saved.get("detail_only"):
             area.detail_only = True
+        area.dc3dcd_suggestion = saved.get("dc3dcd_suggestion")
     result = ChangeResult(
         arrays["distance_a"].astype(float), arrays["distance_b"].astype(float),
         arrays["changed_a"].astype(bool), arrays["changed_b"].astype(bool),
@@ -96,6 +101,7 @@ def changes_from_files(summary, arrays):
     from displaced import Move
 
     result.moves = [Move.from_json(move) for move in summary.get("moves") or []]
+    result.dc3dcd_checkpoint = summary.get("dc3dcd_checkpoint")
     return result
 
 

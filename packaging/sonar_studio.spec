@@ -14,6 +14,9 @@ ICONS = HERE / "icons"
 VTK_MODULES = ["vtkmodules." + name for name in (HERE / "vtk_modules.txt").read_text().split()]
 BUNDLE_ID = "com.subdron.sonarstudio"
 PROJECT_TYPE = "com.subdron.sonarstudio.project"
+MODEL = "sonar-whole-direction-15.npz"
+MODEL_FILES = [folder / MODEL for folder in (ROOT / "dc3dcd" / "work" / "models", ROOT / "dc3dcd" / "models")]
+MODEL_DATA = next(([(str(path), "dc3dcd/models")] for path in MODEL_FILES if path.is_file()), [])
 
 analysis = Analysis(
     [str(ROOT / "app.py")],
@@ -21,7 +24,8 @@ analysis = Analysis(
     datas=[
         (str(ROOT / "viewer" / "assets"), "viewer/assets"),
         (str(ROOT / "viewer" / "icons"), "viewer/icons"),
-    ],
+        (str(ROOT / "dc3dcd" / "inference" / "LICENSE.upstream"), "dc3dcd/inference"),
+    ] + MODEL_DATA,
     # Only the VTK parts PyVista can use (vtk_modules.txt), not all of VTK: about half the size
     hiddenimports=["pyvistaqt", "vtkmodules.util.data_model", "vtkmodules.util.execution_model",
                    "laspy", "lazrs", "pye57", "tifffile",

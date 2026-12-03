@@ -92,11 +92,14 @@ def generate(key, settings=None):
     if scene_class is OriginalWall:
         return _original_wall()
 
-    scene = scene_class()
+    return generate_scene(scene_class(), settings)
+
+
+def generate_scene(scene, settings):
     scene.build_world(np.random.default_rng(settings.seed))
 
     # Scenes made for a scan series: A is the first scan, B the last one
-    growth_by_scan = getattr(scene_class, "growth_by_scan", None)
+    growth_by_scan = getattr(scene, "growth_by_scan", None)
     scans = {}
     for number, state in enumerate(("a", "b"), start=1):
         if growth_by_scan:
@@ -115,7 +118,7 @@ def generate(key, settings=None):
     center[2] = 0.0
 
     return ScenePair(
-        key, scene.title, scene.change,
+        scene.key, scene.title, scene.change,
         to_cloud(points_a - center), to_cloud(points_b - center),
         changed_a, changed_b,
     )
