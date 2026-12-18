@@ -14,6 +14,7 @@ DEFAULTS = {
     "inspector_name": "",
     "show_minimap": False,
     "tutorial_done": False,  # the start screen recommends the tutorial until it has been finished once
+    "tutorial_sounds": True,  # sound effects in the tutorials (viewer/sounds.py)
     "tutorial_language": "en",  # the first tutorial's language, chosen on its first card (viewer/tutorial_text.py)
     # Display Mode
     "display_speed": "Normal",

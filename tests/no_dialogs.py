@@ -17,6 +17,9 @@ def _note(kind, args):
 
 
 def block_dialogs():
+    import viewer.sounds
+
+    viewer.sounds.MUTED = True  # no sound effects from tests
     def file_dialog(kind, empty):
         return staticmethod(lambda *args, **kwargs: (_note(kind, args), empty)[1])
 
