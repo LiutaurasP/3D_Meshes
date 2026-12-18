@@ -211,6 +211,9 @@ class PreferencesDialog(QDialog):
         self.start_screen = QCheckBox("Show the start screen when the app opens")
         self.start_screen.setChecked(prefs.get("show_start_screen"))
         general.add(self.start_screen)
+        self.tutorial_sounds = QCheckBox("Sound effects in the tutorials")
+        self.tutorial_sounds.setChecked(prefs.get("tutorial_sounds"))
+        general.add(self.tutorial_sounds)
         form = Form()
         self.autosave = form.row("Autosave every", spin(0, 60, prefs.get("autosave_minutes"), 1, suffix=" min"),
                                  "Unsaved work is kept safe in the background; 0 turns it off")
@@ -267,6 +270,7 @@ class PreferencesDialog(QDialog):
         prefs.set("theme", theme)
         prefs.set("panel_side", self.panel_side.currentData())
         prefs.set("show_start_screen", self.start_screen.isChecked())
+        prefs.set("tutorial_sounds", self.tutorial_sounds.isChecked())
         prefs.set("autosave_minutes", self.autosave.value())
         prefs.set("depth_shading", self.depth_shading.isChecked())
         prefs.set("sphere_limit_millions", self.spheres.value())

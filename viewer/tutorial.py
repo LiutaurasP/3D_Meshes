@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from viewer import sounds
 from viewer.shapes import squircle
 from viewer.tutorial_text import LANGUAGES, RIGHT_TO_LEFT, language_name, text
 
@@ -249,6 +250,14 @@ class TutorialCard(QWidget):
             f" border-radius: 7px; padding: 0px 10px; }}"
             f"QPushButton:hover {{ color: {TEXT}; border-color: {rgba(TEXT, 0.32)}; }}")
         self.leave.clicked.connect(on_leave)
+        self.sound = QPushButton()  # sound effects on or off, remembered
+        self.sound.setFont(self.fonts["leave"])
+        self.sound.setCursor(Qt.PointingHandCursor)
+        self.sound.setStyleSheet(self.leave.styleSheet())
+        self.sound.setFixedSize(38, 26)
+        self.sound.clicked.connect(self._toggle_sound)
+        self._show_sound()
+        header.addWidget(self.sound, 0, Qt.AlignVCenter)
         header.addWidget(self.leave, 0, Qt.AlignVCenter)
         self.header = header
         layout.addLayout(header)
@@ -421,7 +430,7 @@ class TutorialCard(QWidget):
         inner = width - left - right
         self._width_used = width
 
-        header = max(QFontMetrics(self.fonts["eyebrow"]).height(), 26 if self.leave.isVisibleTo(self) else 0)
+        header = max(QFontMetrics(self.fonts["eyebrow"]).height(), 26)  # the sound switch is always there
         heading = text_height(self._escape(self._full_heading), self.fonts["heading"], inner) + 2
         text = text_height(self.body.text(), self.fonts["body"], inner) + 2
         self.heading.setFixedSize(inner, heading)
@@ -525,8 +534,25 @@ class TutorialCard(QWidget):
         if name in self.chips:
             self.chips[name].set_state(state)
 
-    def celebrate(self, color=SUCCESS):
-        """A short glow of the border when a step is done."""
+    def _show_sound(self):
+        from viewer import prefs
+
+        on = prefs.get("tutorial_sounds")
+        self.sound.setText("🔊" if on else "🔇")
+        self.sound.setToolTip("Sound effects on: click to switch them off" if on
+                              else "Sound effects off: click to switch them on")
+
+    def _toggle_sound(self):
+        from viewer import prefs
+
+        prefs.set("tutorial_sounds", not prefs.get("tutorial_sounds"))
+        self._show_sound()
+        sounds.play("done")  # a taste of what was switched on
+
+    def celebrate(self, color=SUCCESS, sound="done"):
+        """A short glow of the border (and a chime) when a step is done."""
+        if sound:
+            sounds.play(sound)
         self._flash_color = QColor(color)
         for chip in self.chips.values():
             chip.set_state("done")
@@ -873,6 +899,7 @@ class TutorialBase(QObject):
             item.setEnabled(False)
         window.set_navigation(NAVIGATION_MODES[0])
         self.setup()
+        sounds.prepare()
         QApplication.instance().installEventFilter(self)
         self.timer.start()
         QTimer.singleShot(120, lambda: self.active and self.go(self.ORDER[0]))  # once the view has its new size
@@ -930,13 +957,15 @@ class TutorialBase(QObject):
             content["eyebrow"] = f"{self.t('step', n=number, total=self.STEP_COUNT)}  ·  {content['eyebrow']}"
         self.card.progress = self.ORDER.index(name) / (len(self.ORDER) - 1)
         self.card.show_step(self.localise(content))
+        if name == self.ORDER[-1]:
+            sounds.play("complete")
         self.allow = set(self.unlocked)
         if name in self.TAB_STEPS:
             self.allow |= {"tabs"}
             self._show_tab(self.TAB_STEPS.index(name))
         self.enter(name)
 
-    def advance(self, delay=0, to=None):
+    def advance(self, delay=0, to=None, sound="done"):
         """Celebrate briefly, then go to the next step (only once, however often this is called)."""
         current = self.step
         if self._leaving == current:
@@ -945,7 +974,7 @@ class TutorialBase(QObject):
         following = to or self.ORDER[self.ORDER.index(current) + 1]
         self._busy = True
         if delay:
-            self.card.celebrate()
+            self.card.celebrate(sound=sound)
             QTimer.singleShot(delay, lambda: self.active and self.step == current and self.go(following))
         else:
             self.go(following)
@@ -1138,6 +1167,7 @@ class TutorialBase(QObject):
 
         self.ping = PingReveal(self.scene, name, color, turn=turn, on_done=done)
         self.ping.start()
+        sounds.play("ping")
 
     def _show_tab(self, index, highlight=True):
         sidebar = self.window.sidebar
@@ -1359,6 +1389,7 @@ class Tutorial(TutorialBase):
             self.card.mark("command", "done")
             self.card.mark("L", "done")
             self._busy = True
+            sounds.play("whoosh")
             self.window.align()
             return True
         if key == Qt.Key_D and command and step == "detect":
@@ -1420,7 +1451,7 @@ class Tutorial(TutorialBase):
                 self.scene.focus_on(np.asarray(area.low) - margin - lift, np.asarray(area.high) + margin)
             else:
                 self.found_text = self.t("found_nothing")
-            self.advance(delay=900)
+            self.advance(delay=900, sound="found" if result.areas else "done")
 
 
 def direction(view):

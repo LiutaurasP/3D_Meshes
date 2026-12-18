@@ -13,7 +13,7 @@ Subdron Sonar Studio (desktop app):
 run app.py (after the setup above). It uses Qt + PyVista for the window and Open3D for the data.
 Projects are saved as .subdron files (File > Save), with undo / redo for almost every action.
 The Plotly viewer from main.py still works as before.
-New to the app? The start screen (or Help > Tutorial) has a 5-minute step-by-step tutorial. It speaks 12 languages: pick one with the globe button on its first card.
+New to the app? The start screen (or Help > Tutorial) has a 5-minute step-by-step tutorial. It speaks 12 languages: pick one with the globe button on its first card. Sound effects can be switched off with 🔊 on the card (or in Settings); `python -m viewer.sounds` plays them all once.
 Know the basics? The Guide (or Help > Advanced Tutorial) has "The Storm Season": six chapters
 on a wind turbine foundation scanned four times (Timeline, cleaning, measuring, reporting).
 Quick check that the viewer works on your machine: python tests/smoke_test.py
