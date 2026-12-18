@@ -110,12 +110,21 @@ class KeyChip(QWidget):
     HEIGHT = 52
     FONT_PX = 24
     SIDE_PADDING = 17
+    SPACE_WIDTH = 190  # the space bar is drawn long, like the real one
+    # What is printed on the real key, so it is easy to find on the keyboard
+    FACES = ({"Shift": "⇧ shift", "Enter": "↩ return", "Esc": "esc", "Space": "space"} if MAC else
+             {"Shift": "⇧ Shift", "Enter": "↵ Enter", "Space": "Space"})
+    SMALL = {"Shift", "Enter", "Esc", "Space"}  # word keys: a smaller label, like on the keyboard
 
     def __init__(self, text, wide=False):
         super().__init__()
         self.label = text
-        self.key_font = tutorial_font(self.FONT_PX, QFont.Bold)
-        width = QFontMetrics(self.key_font).horizontalAdvance(text) + 2 * self.SIDE_PADDING + 2
+        self.face = self.FACES.get(text, text)
+        size = self.FONT_PX - 6 if text in self.SMALL else self.FONT_PX
+        self.key_font = tutorial_font(size, QFont.DemiBold if text in self.SMALL else QFont.Bold)
+        width = QFontMetrics(self.key_font).horizontalAdvance(self.face) + 2 * self.SIDE_PADDING + 2
+        if text == "Space" or wide:
+            width = max(width, self.SPACE_WIDTH)
         self.setFixedSize(max(width, self.HEIGHT), self.HEIGHT)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.state = "idle"
@@ -171,7 +180,47 @@ class KeyChip(QWidget):
         painter.drawPath(face_shape)
         painter.setPen(text)
         painter.setFont(self.key_font)
-        painter.drawText(face, Qt.AlignCenter, self.label)
+        painter.drawText(face, Qt.AlignCenter, self.face)
+
+
+class SoundSwitch(QPushButton):
+    """Sound effects on or off: a plain drawn speaker, with sound waves when on and a small cross when off."""
+
+    def __init__(self):
+        super().__init__()
+        self.on = True
+
+    def set_on(self, on):
+        self.on = on
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)  # the frame, like the "Leave tutorial" button next to it
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        colour = QColor(TEXT if self.underMouse() else TEXT_DIM)
+        cx, cy = self.width() / 2 - 4, self.height() / 2
+        speaker = QPainterPath()
+        speaker.moveTo(cx - 6, cy - 2.5)
+        speaker.lineTo(cx - 3, cy - 2.5)
+        speaker.lineTo(cx + 1.5, cy - 6.5)
+        speaker.lineTo(cx + 1.5, cy + 6.5)
+        speaker.lineTo(cx - 3, cy + 2.5)
+        speaker.lineTo(cx - 6, cy + 2.5)
+        speaker.closeSubpath()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(colour)
+        painter.drawPath(speaker)
+        pen = QPen(colour, 1.6)
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        if self.on:
+            for radius in (4.5, 8.0):
+                painter.drawArc(QRectF(cx + 1.5 - radius, cy - radius, 2 * radius, 2 * radius), -45 * 16, 90 * 16)
+        else:
+            painter.drawLine(QPointF(cx + 4.5, cy - 3.5), QPointF(cx + 11.5, cy + 3.5))
+            painter.drawLine(QPointF(cx + 4.5, cy + 3.5), QPointF(cx + 11.5, cy - 3.5))
 
 
 def eyebrow_case(words, case):
@@ -250,8 +299,7 @@ class TutorialCard(QWidget):
             f" border-radius: 7px; padding: 0px 10px; }}"
             f"QPushButton:hover {{ color: {TEXT}; border-color: {rgba(TEXT, 0.32)}; }}")
         self.leave.clicked.connect(on_leave)
-        self.sound = QPushButton()  # sound effects on or off, remembered
-        self.sound.setFont(self.fonts["leave"])
+        self.sound = SoundSwitch()  # sound effects on or off, remembered
         self.sound.setCursor(Qt.PointingHandCursor)
         self.sound.setStyleSheet(self.leave.styleSheet())
         self.sound.setFixedSize(38, 26)
@@ -538,7 +586,7 @@ class TutorialCard(QWidget):
         from viewer import prefs
 
         on = prefs.get("tutorial_sounds")
-        self.sound.setText("🔊" if on else "🔇")
+        self.sound.set_on(on)
         self.sound.setToolTip("Sound effects on: click to switch them off" if on
                               else "Sound effects off: click to switch them on")
 
