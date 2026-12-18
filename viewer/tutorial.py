@@ -50,6 +50,9 @@ from PySide6.QtWidgets import (
 )
 
 from viewer.shapes import squircle
+from viewer.tutorial_text import LANGUAGES, RIGHT_TO_LEFT, language_name, text
+
+LANGUAGE_CODES = {code for code, _ in LANGUAGES}
 from viewer.style import (ACCENT, ACCENT_HOVER, ACCENT_TEXT, BACKGROUND, CARD, DIALOG_RADIUS, SMOOTHING, SUCCESS, TEXT, TEXT_DIM,
                           TEXT_FAINT, WARNING, mix, nested, rgba)
 
@@ -170,6 +173,14 @@ class KeyChip(QWidget):
         painter.drawText(face, Qt.AlignCenter, self.label)
 
 
+def eyebrow_case(words, case):
+    """The small label above the heading in capitals ("upper"), with the Turkish dotted İ ("turkish"), or
+    as written ("as_is": Georgian and Arabic have no capitals)."""
+    if case == "turkish":
+        return words.replace("i", "İ").upper()
+    return words if case == "as_is" else words.upper()
+
+
 class TutorialCard(QWidget):
     """The floating text card: small step label, big heading, text, keys and a progress bar.
 
@@ -202,11 +213,13 @@ class TutorialCard(QWidget):
         self.fill_timer.timeout.connect(self._animate_fill)
         self.border = QColor(ACCENT)
         self._full_heading = ""
+        self._dir = ""
         self._typed = 0
         self._step = {}
 
         self.fonts = {
             "eyebrow": tutorial_font(11, QFont.Bold, 2.0),
+            "eyebrow_plain": tutorial_font(12, QFont.Bold),  # scripts without capitals or joined letters
             "heading": tutorial_font(30, QFont.Bold),
             "body": tutorial_font(18),
             "row": tutorial_font(19, QFont.DemiBold),
@@ -322,11 +335,20 @@ class TutorialCard(QWidget):
         """step: dict with eyebrow, heading, body, keys [(label, id)], button, position, big."""
         self._step = step
         self.position = step.get("position", "bottom")
-        self.eyebrow.setText(step.get("eyebrow", "").upper())
+        self.eyebrow.setText(eyebrow_case(step.get("eyebrow", ""), step.get("eyebrow_case", "upper")))
+        self.eyebrow.setFont(self.fonts["eyebrow" if step.get("eyebrow_case", "upper") != "as_is" else "eyebrow_plain"])
+        self.press.setText(step.get("press_text", "PRESS"))
+        rtl = step.get("rtl", False)
+        self._dir = " dir='rtl'" if rtl else ""
+        align = (Qt.AlignRight | Qt.AlignAbsolute if rtl else Qt.AlignLeft) | Qt.AlignVCenter
+        for label in (self.eyebrow, self.heading, self.body, self.hint):
+            label.setAlignment(align)
         text = step.get("body", "")
         if not text.lstrip().startswith("<p"):
             text = body(text)  # a single paragraph: the same spacing as all the others
-        self.body.setText(f"<div style='line-height: 125%;'>{text}</div>")
+        if rtl:
+            text = text.replace("<p ", "<p dir='rtl' align='right' ")
+        self.body.setText(f"<div{self._dir} style='line-height: 125%;'>{text}</div>")
         self.hint.setText("")
         self.hint.hide()
         self.task = None
@@ -371,6 +393,7 @@ class TutorialCard(QWidget):
             self.second.setFixedSize(QFontMetrics(self.fonts["button"]).horizontalAdvance(second) + 40, 40)
         self.leave.setVisible(step.get("leave", True))
         self.leave.setText(step.get("leave_text", "Leave tutorial    Esc"))
+        self.continue_text = step.get("continue_text", "Continue")
         metrics = QFontMetrics(self.fonts["leave"])
         self.leave.setFixedSize(metrics.horizontalAdvance(self.leave.text()) + 22, 26)
 
@@ -433,8 +456,9 @@ class TutorialCard(QWidget):
         if press:
             self.keys_row.activate()
             chip = next(iter(self.chips.values()))
-            self.press.setFixedSize(max(chip.width(), 60), self.PRESS_HEIGHT - 4)
-            self.press.move(chip.x() + (chip.width() - self.press.width()) // 2, 0)
+            words = QFontMetrics(self.press.font()).horizontalAdvance(self.press.text()) + 12
+            self.press.setFixedSize(max(chip.width(), 60, words), self.PRESS_HEIGHT - 4)
+            self.press.move(max(0, chip.x() + (chip.width() - self.press.width()) // 2), 0)
 
     fit_height = relayout  # older name
 
@@ -456,10 +480,11 @@ class TutorialCard(QWidget):
         self.relayout()
         self.place()
 
-    def show_button(self, text="Continue"):
+    def show_button(self, text=None):
         """Show the card's button now (the task is done: move on when you're ready)."""
         if self.next.isVisibleTo(self):
             return
+        text = text or getattr(self, "continue_text", "Continue")
         self._set_button(text)
         self.relayout()
         self.place()
@@ -752,6 +777,20 @@ class TutorialBase(QObject):
     TAB_STEPS = []  # steps that explain the side panel's tabs, in tab order
     HIDE_PANEL = True  # start with the side panel closed
     MENU_PATH = "Help → Tutorial"
+    lang = "en"  # the advanced tutorial is in English only
+
+    def t(self, key, **values):
+        """A text of the tutorial in its language (tutorial_text.py)."""
+        return text(self.lang, key, **values)
+
+    def localise(self, content):
+        """The parts every card has, in the tutorial's language."""
+        content.setdefault("leave_text", self.t("leave_button"))
+        content.setdefault("continue_text", self.t("continue"))
+        content.setdefault("press_text", self.t("press"))
+        content["rtl"] = self.lang in RIGHT_TO_LEFT
+        content["eyebrow_case"] = {"ka": "as_is", "ar": "as_is", "tr": "turkish"}.get(self.lang, "upper")
+        return content
 
     def __init__(self, window):
         super().__init__(window)
@@ -888,9 +927,9 @@ class TutorialBase(QObject):
         content = self.card_content(name)
         number = content.get("number")
         if number:
-            content["eyebrow"] = f"Step {number} of {self.STEP_COUNT}  ·  {content['eyebrow']}"
+            content["eyebrow"] = f"{self.t('step', n=number, total=self.STEP_COUNT)}  ·  {content['eyebrow']}"
         self.card.progress = self.ORDER.index(name) / (len(self.ORDER) - 1)
-        self.card.show_step(content)
+        self.card.show_step(self.localise(content))
         self.allow = set(self.unlocked)
         if name in self.TAB_STEPS:
             self.allow |= {"tabs"}
@@ -931,10 +970,11 @@ class TutorialBase(QObject):
             self.finish(completed=True)
             return
         self.confirming = True
-        self.card.show_step(dict(
-            position=self.card.position, eyebrow="Leave the tutorial?", heading="Surfacing already?",
-            body=f"You can start the tutorial again any time from {self.MENU_PATH}.",
-            keys=[("Enter", "enter"), ("leave", None), ("Esc", "esc"), ("stay", None)], leave=False))
+        self.card.show_step(self.localise(dict(
+            position=self.card.position, eyebrow=self.t("leave_eyebrow"), heading=self.t("leave_heading"),
+            body=self.t("leave_body", menu=self.MENU_PATH),
+            keys=[("Enter", "enter"), (self.t("leave_key"), None), ("Esc", "esc"), (self.t("stay_key"), None)],
+            leave=False)))
 
     def stay(self):
         self.confirming = False
@@ -948,6 +988,8 @@ class TutorialBase(QObject):
         modal = QApplication.activeModalWidget()
         if modal is not None and modal is not self.window:
             return False  # a dialog the tutorial opened (command palette, ...) works normally
+        if QApplication.activePopupWidget() is not None:
+            return False  # the language list on the first card
         kind = event.type()
         if kind in (QEvent.ShortcutOverride, QEvent.KeyPress) and event.key() == Qt.Key_Q \
                 and event.modifiers() & Qt.ControlModifier:
@@ -1129,6 +1171,13 @@ class Tutorial(TutorialBase):
     CONTINUE = {"scan_a", "difference", "aligned", "found"}
     TAB_STEPS = ["tab_settings", "tab_areas", "tab_guide", "tab_history"]
 
+    def __init__(self, window):
+        from viewer import prefs
+
+        super().__init__(window)
+        chosen = prefs.get("tutorial_language")
+        self.lang = chosen if chosen in LANGUAGE_CODES else "en"  # chosen on the first card, remembered
+
     def setup(self):
         from viewer.pipeline import build_inspections
         from viewer.settings import DataSettings
@@ -1170,8 +1219,36 @@ class Tutorial(TutorialBase):
     SECOND_KEY = Qt.Key_A  # A: the advanced tutorial
 
     def on_second(self):
-        if self.step == "end" and not self.confirming:
+        if self.confirming:
+            return
+        if self.step == "end":
             self.go_advanced()
+        elif self.step == "welcome":
+            self.choose_language()
+
+    def choose_language(self):
+        """The first card's language button: a list of the languages, the card changes at once."""
+        from PySide6.QtWidgets import QMenu
+
+        from viewer import prefs
+        from viewer.tutorial_text import LANGUAGES
+
+        menu = QMenu(self.card)
+        for code, name in LANGUAGES:
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(code == self.lang)
+            action.setData(code)
+        def picked(action):
+            if not self.active or self.step != "welcome" or action.data() == self.lang:
+                return
+            self.lang = action.data()
+            prefs.set("tutorial_language", self.lang)
+            QTimer.singleShot(0, lambda: self.active and self.step == "welcome" and self.go("welcome"))
+
+        menu.triggered.connect(picked)
+        button = self.card.second
+        menu.exec(button.mapToGlobal(QPoint(0, button.height() + 4)))
 
     def go_advanced(self):
         """Last card: straight on with the advanced tutorial instead of exploring."""
@@ -1182,103 +1259,68 @@ class Tutorial(TutorialBase):
         QTimer.singleShot(250, lambda: window.start_tutorial(advanced=True))
 
     def steps(self):
+        t = self.t
         aligned = getattr(self, "fit_text", "")
         found = getattr(self, "found_text", "")
+        tab = lambda i: t("tab_eyebrow", i=i)  # noqa: E731
         return {
             "welcome": dict(
-                big=True, position="center", eyebrow="Tutorial  ·  about 5 minutes", heading="Welcome aboard.",
-                body=body("In the next few minutes you'll dive 50 metres down, look around a sonar scan "
-                          "of the seafloor, and find something that wasn't there before.",
-                          "Everything is switched off for now. We'll turn it on piece by piece."),
-                keys=[("1", "1"), ("bring up the first scan", None)], press_label=True),
+                big=True, position="center", eyebrow=t("welcome_eyebrow"), heading=t("welcome_heading"),
+                body=body(t("welcome_1"), t("welcome_2")),
+                keys=[("1", "1"), (t("welcome_key"), None)], press_label=True,
+                second=f"🌐  {language_name(self.lang)}"),
             "scan_a": dict(
-                number=1, eyebrow="Scan A  ·  the seafloor", heading="50 metres down.",
-                body=body("This is a sonar scan of the seafloor, about 50 m below the surface, recorded by a "
-                          "Subdron hovering above it.",
-                          "Every one of these 40,000 dots is an echo that bounced back off the sand."),
-                button="Continue"),
+                number=1, eyebrow=t("scan_a_eyebrow"), heading=t("scan_a_heading"),
+                body=body(t("scan_a_1"), t("scan_a_2")), button=t("continue")),
             "rotate": dict(
-                number=2, eyebrow="Look around", heading="Take a look around.",
-                body="Drag with the mouse to swing the camera around the scan. Go on, all the way round if you like.",
-                keys=[("Drag", "drag"), ("with the mouse", None)]),
+                number=2, eyebrow=t("look_eyebrow"), heading=t("rotate_heading"), body=t("rotate_body"),
+                keys=[(t("drag"), "drag"), (t("with_mouse"), None)]),
             "pan": dict(
-                number=3, eyebrow="Look around", heading="Slide over.",
-                body="Hold Shift while you drag, and the view slides sideways instead of turning.",
-                keys=[("Shift", "shift"), ("+", None), ("Drag", "drag")]),
+                number=3, eyebrow=t("look_eyebrow"), heading=t("pan_heading"), body=t("pan_body"),
+                keys=[("Shift", "shift"), ("+", None), (t("drag"), "drag")]),
             "fly": dict(
-                number=4, eyebrow="Move", heading="Swim through it.",
-                body="<b>W A S D</b> take you forward, left, back and right. <b>Q</b> and <b>E</b> go down and up. "
-                     "Hold <b>Shift</b> to go faster. Try a few of them.",
+                number=4, eyebrow=t("move_eyebrow"), heading=t("fly_heading"), body=t("fly_body"),
                 keys=[(letter, letter) for letter in "WASDQE"]),
             "reset": dict(
-                number=5, eyebrow="Move", heading="Lost at sea?",
-                body="Press R any time and the camera glides back to where you started.",
-                keys=[("R", "R"), ("back to the start", None)]),
+                number=5, eyebrow=t("move_eyebrow"), heading=t("reset_heading"), body=t("reset_body"),
+                keys=[("R", "R"), (t("reset_key"), None)]),
             "scan_b": dict(
-                number=6, eyebrow="Scan B  ·  a few months later", heading="Meanwhile, up on the quay…",
-                body="A crane had a bad day. A few months later the Subdron went back down to scan the "
-                     "same spot again. Press 2 to bring up the second scan.",
-                keys=[("2", "2"), ("bring up the second scan", None)]),
+                number=6, eyebrow=t("scan_b_eyebrow"), heading=t("scan_b_heading"), body=t("scan_b_body"),
+                keys=[("2", "2"), (t("scan_b_key"), None)]),
             "difference": dict(
-                number=7, eyebrow="Scan B  ·  a few months later", heading="Spot the difference?",
-                body=body("Scan B is drawn in orange. Something new is lying in the middle of the seafloor.",
-                          "And look closely: the two scans don't sit exactly on top of each other. "
-                          "No two dives ever start from exactly the same spot."),
-                button="Continue"),
+                number=7, eyebrow=t("scan_b_eyebrow"), heading=t("difference_heading"),
+                body=body(t("difference_1"), t("difference_2")), button=t("continue")),
             "toggle": dict(
-                number=8, eyebrow="Compare", heading="Before and after.",
-                body="Press 1 and 2 to switch each scan off and on again. It's the quickest way to compare "
-                     "them by eye.",
+                number=8, eyebrow=t("compare_eyebrow"), heading=t("toggle_heading"), body=t("toggle_body"),
                 keys=[("1", "1"), ("2", "2")]),
             "align": dict(
-                number=9, eyebrow="Align", heading="Line them up.",
-                body=f"The software can slide scan B onto scan A by itself, by matching the shape of the "
-                     f"seafloor. Press {COMMAND} L and watch it find the fit.",
-                keys=[(COMMAND, "command"), ("+", None), ("L", "L")]),
+                number=9, eyebrow=t("align_eyebrow"), heading=t("align_heading"),
+                body=t("align_body", command=COMMAND), keys=[(COMMAND, "command"), ("+", None), ("L", "L")]),
             "aligned": dict(
-                number=9, eyebrow="Align", heading="A perfect fit.",
-                body=aligned, button="Continue"),
+                number=9, eyebrow=t("align_eyebrow"), heading=t("aligned_heading"), body=aligned,
+                button=t("continue")),
             "detect": dict(
-                number=10, eyebrow="Find the changes", heading="Now, what changed?",
-                body=f"Press {COMMAND} D. Every dot is compared with the other scan, and whatever is new "
-                     f"or missing lights up.",
-                keys=[(COMMAND, "command"), ("+", None), ("D", "D")]),
+                number=10, eyebrow=t("find_eyebrow"), heading=t("detect_heading"),
+                body=t("detect_body", command=COMMAND), keys=[(COMMAND, "command"), ("+", None), ("D", "D")]),
             "found": dict(
-                number=10, eyebrow="Find the changes", heading="Found it.",
-                body=found, button="Continue"),
+                number=10, eyebrow=t("find_eyebrow"), heading=t("found_heading"), body=found,
+                button=t("continue")),
             "panel": dict(
-                number=11, eyebrow="The side panel", heading="Everything else lives here.",
-                body="All settings, results and help are in the side panel. Press Space to open it, and press "
-                     "it again whenever you want the room back.",
+                number=11, eyebrow=t("panel_eyebrow"), heading=t("panel_heading"), body=t("panel_body"),
                 keys=[("Space", "space")]),
             "tab_settings": dict(
-                number=12, eyebrow="The side panel  ·  1 of 4", heading="Settings",
-                body="Everything about what you see: which scene, the scans and their colours, alignment, "
-                     "change detection, the camera and the display.",
-                button="Next tab"),
+                number=12, eyebrow=tab(1), heading="Settings", body=t("tab_settings"), button=t("next_tab")),
             "tab_areas": dict(
-                number=12, eyebrow="The side panel  ·  2 of 4", heading="Areas",
-                body="Every change that was found, with its size, volume and how sure the software is. "
-                     "Click one to fly there, and give it a tag or a comment for the report.",
-                button="Next tab"),
+                number=12, eyebrow=tab(2), heading="Areas", body=t("tab_areas"), button=t("next_tab")),
             "tab_guide": dict(
-                number=12, eyebrow="The side panel  ·  3 of 4", heading="Guide",
-                body="The manual, right inside the app: every tool and every shortcut explained. "
-                     "If you get stuck later, look here.",
-                button="Next tab"),
+                number=12, eyebrow=tab(3), heading="Guide", body=t("tab_guide"), button=t("next_tab")),
             "tab_history": dict(
-                number=12, eyebrow="The side panel  ·  4 of 4", heading="History",
-                body=f"Every step you take is listed here. Click an earlier one to go back in time, or "
-                     f"just press {COMMAND} Z.",
-                button="Continue"),
+                number=12, eyebrow=tab(4), heading="History", body=t("tab_history", command=COMMAND),
+                button=t("continue")),
             "end": dict(
-                big=True, position="center", eyebrow="Tutorial complete", heading="You're ready to dive in.",
-                body=body("Explore on your own: a full-size harbour quay, 60 metres long, with seven changes "
-                          "hidden in it. Everything is unlocked now.",
-                          "Or go straight on with the advanced tutorial, <b>The Storm Season</b>: one wind "
-                          "turbine foundation scanned four times, six chapters, about 15 minutes.",
-                          "Both tutorials are in the Help menu any time. Good hunting!"),
-                button="Explore on my own", second="Advanced tutorial   A", leave=False),
+                big=True, position="center", eyebrow=t("end_eyebrow"), heading=t("end_heading"),
+                body=body(t("end_1"), t("end_2"), t("end_3")),
+                button=t("end_button"), second=t("end_second"), leave=False),
         }
 
     ORDER = ["welcome", "scan_a", "rotate", "pan", "fly", "reset", "scan_b", "difference", "toggle", "align",
@@ -1334,7 +1376,7 @@ class Tutorial(TutorialBase):
             self.card.set_hint("")
             self.advance(delay=700)
         elif both_used:
-            self.card.set_hint("Now bring both scans back to carry on.")
+            self.card.set_hint(self.t("toggle_hint"))
 
     def tick(self, step, before, view):
         if step == "rotate" and not self._busy:
@@ -1361,25 +1403,23 @@ class Tutorial(TutorialBase):
             steps = self.window.align_steps
             moved = np.linalg.norm(np.asarray(steps[-1].transformation)[:3, 3])
             self.fit_text = body(
-                f"Scan B slid {moved:.1f} m and turned into place in {len(steps) - 1} small steps. "
-                f"The two scans now agree to within about {steps[-1].inlier_rmse * 100:.0f} cm.",
-                "That's tighter than the sonar's own noise, so whatever still differs is real.")
+                self.t("aligned_1", moved=f"{moved:.1f}", steps=len(steps) - 1,
+                       rmse=f"{steps[-1].inlier_rmse * 100:.0f}"),
+                self.t("aligned_2"))
             self.advance(delay=900)
         elif step == "detect" and self._busy and self.window.change_result is not None:
             result = self.window.change_result
             if result.areas:
                 area = max(result.areas, key=lambda a: a.n_points)
                 volume = getattr(area, "volume", None)
-                size = f"about {volume:.0f} m³ including the sand it pushed aside" if volume else "big enough to see"
-                self.found_text = body(
-                    f"A 20 ft shipping container, {size}, lying on the seafloor 50 m down. "
-                    f"That's the aftermath of the accident, found automatically.",
-                    "Yellow marks the changed points, and the box shows the area with its size.")
+                size = (self.t("found_size", volume=f"{volume:.0f}") if volume
+                        else self.t("found_size_unknown"))
+                self.found_text = body(self.t("found_1", size=size), self.t("found_2"))
                 margin = np.array([7.0, 7.0, 2.0])
                 lift = np.array([0.0, 0.0, 4.0])  # look a little lower, so the container sits above the card
                 self.scene.focus_on(np.asarray(area.low) - margin - lift, np.asarray(area.high) + margin)
             else:
-                self.found_text = "Nothing changed this time. Odd, but possible!"
+                self.found_text = self.t("found_nothing")
             self.advance(delay=900)
 
 
