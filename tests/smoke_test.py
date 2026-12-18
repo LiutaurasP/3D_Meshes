@@ -1523,15 +1523,21 @@ def card_layout_checks():
     """Every card of both tutorials: key caps keep their shape and nothing is cut off."""
     from PySide6.QtCore import QCoreApplication
 
-    from viewer.tutorial import KeyChip, Tutorial, TutorialCard, body
+    from viewer.tutorial import KeyChip, Tutorial, TutorialBase, TutorialCard, body
     from viewer.tutorial_advanced import AdvancedTutorial
+    from viewer.tutorial_text import LANGUAGES
 
     class Results:
         last_measurement = (5.2, 4.9, -1.7)
         last_section = {"length": 9.0, "biggest": (3.8, -1.9)}
         change_result = None
 
-    steps = list(Tutorial.steps(type("T", (), {"fit_text": body("a", "b"), "found_text": body("a", "b")})()).values())
+    steps = []
+    for code, _ in LANGUAGES:  # the first tutorial in every language, with the longest texts it can show
+        first = type("T", (), {"lang": code, "t": TutorialBase.t})()
+        first.fit_text = body(first.t("aligned_1", moved="12.4", steps=137, rmse="10"), first.t("aligned_2"))
+        first.found_text = body(first.t("found_1", size=first.t("found_size", volume="148")), first.t("found_2"))
+        steps += [TutorialBase.localise(first, dict(step)) for step in Tutorial.steps(first).values()]
     steps += list(AdvancedTutorial.steps(type("A", (), {"window": Results(), "scour_area": lambda s: None,
                                                        "anchor_area": lambda s: None})()).values())
     distorted, clipped = 0, 0
