@@ -17,7 +17,7 @@ def test_each_sound_is_clean_and_short(name):
     samples = sounds.SOUNDS[name]()
     assert np.isfinite(samples).all()
     assert 0.6 * sounds.QUIETER.get(name, 1.0) < np.max(np.abs(samples)) <= 0.71  # -3 dB at most
-    assert 0.2 <= len(samples) / sounds.RATE < 5.0
+    assert 0.2 <= len(samples) / sounds.RATE < 7.0
     assert abs(samples[-1]) < 1e-3  # fades out, no click at the end
 
 

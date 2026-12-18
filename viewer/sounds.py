@@ -14,9 +14,9 @@ import wave
 import numpy as np
 
 RATE = 44_100
-VERSION = 5  # change when a sound changes, so the files in the cache are made again
+VERSION = 7  # change when a sound changes, so the files in the cache are made again
 VOLUME = 0.55  # how loud the sounds play (afplay), the files themselves peak at -3 dB
-QUIETER = {"done": 0.6}  # sounds that play often are softer (also in the file, for Windows and Linux)
+QUIETER = {"done": 0.6, "whoosh": 0.45}  # sounds that play often are softer (also in the file, for Windows and Linux)
 MUTED = False  # tests switch the sounds off here
 
 _rng = np.random.default_rng(7)  # the same noise every time: the same sounds every time
@@ -104,16 +104,22 @@ def done():
     return _finish(_water(bloop, wet=0.2, seconds=0.6, darkness=1600), fade=0.08, level=QUIETER["done"])
 
 
+ALIGN_SECONDS = 5.2  # how long the tutorial's alignment animation takes (Align B to A, about 26 steps)
+
+
 def whoosh():
-    """Aligning: a soft rush of water that swells and settles."""
-    t = _time(1.3)
-    noise = _rng.standard_normal(len(t))
-    swell = np.sin(np.pi * np.clip(t / 1.2, 0, 1)) ** 2
-    low = _lowpass(noise, 500) * 1.6
-    high = _lowpass(noise, 1500) - _lowpass(noise, 700)
-    sweep = np.clip(t / 0.6, 0, 1) * np.clip((1.2 - t) / 0.6, 0, 1)  # brighter in the middle
-    sound = (low + 0.9 * sweep * high) * swell
-    return _finish(_water(sound, wet=0.25, seconds=0.8, darkness=1500), fade=0.15)
+    """Aligning: a quiet, dark drift of water under scan B sliding into place, and a soft low touch as it
+    lands. In the background, not in your face: as long as the tutorial's alignment animation."""
+    length = ALIGN_SECONDS
+    t = _time(length)
+    noise = _lowpass(_lowpass(_rng.standard_normal(len(t)), 320), 320)  # dark: no hiss at all
+    swell = np.clip(t / 1.2, 0, 1) ** 2 * np.clip((length - 0.3 - t) / 1.6, 0, 1) ** 2
+    drift = noise * swell * (1.0 + 0.15 * np.sin(2 * np.pi * 0.4 * t))
+    drift *= 0.5 / (np.max(np.abs(drift)) or 1.0)
+    tt = _time(0.6)  # the landing: a soft low tone, like scan B settling
+    touch = np.sin(2 * np.pi * (180.0 + 40.0 * np.exp(-tt / 0.08)) * tt) * np.minimum(tt / 0.02, 1.0) * np.exp(-tt / 0.15)
+    mix = _place([(0.0, drift, 1.0), (length - 0.5, _lowpass(touch, 900), 0.6)], length + 0.4)
+    return _finish(_water(mix, wet=0.2, seconds=0.8, darkness=900), fade=0.3, level=QUIETER["whoosh"])
 
 
 def found():
